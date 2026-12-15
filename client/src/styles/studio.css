@@ -1,0 +1,95 @@
+@import "tailwindcss";
+
+:root {
+  --bg-chassis: #0a0c10;
+  --bg-panel: #11151d;
+  --bg-screen: #161b24;
+  --bg-elevated: #1b222e;
+  --border-bevel: #242c3a;
+  --accent-teal: #2ee6a6;
+  --accent-amber: #f59e0b;
+  --accent-coral: #f45d48;
+  --accent-violet: #a78bfa;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  font-family: "Inter", system-ui, -apple-system, sans-serif;
+  background-color: var(--bg-chassis);
+  color: #e6edf3;
+}
+
+.font-display {
+  font-family: "Space Grotesk", "Inter", sans-serif;
+}
+
+.font-mono-num {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.hardware-panel {
+  background: linear-gradient(180deg, #131822 0%, #0f131b 100%);
+  border: 1px solid #222a38;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03), 0 4px 16px rgba(0, 0, 0, 0.35);
+}
+
+.recessed-screen {
+  background: #0b0e14;
+  border: 1px solid #1e2634;
+  box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.65);
+}
+
+.hardware-label {
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: #7d889b;
+}
+
+/* Custom thin dark scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #0c0f15;
+}
+::-webkit-scrollbar-thumb {
+  background: #273041;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #39465e;
+}
+
+/* Dark theme styling for abcjs engraved sheet music SVG */
+.abc-sheet-dark svg {
+  width: 100%;
+  height: auto;
+  color: #e6edf3;
+}
+.abc-sheet-dark svg path,
+.abc-sheet-dark svg text,
+.abc-sheet-dark svg rect {
+  fill: currentColor;
+}
+.abc-sheet-dark svg path[stroke],
+.abc-sheet-dark svg line {
+  stroke: currentColor;
+}
+.abc-sheet-dark .abcjs-chord {
+  fill: #a78bfa !important;
+  font-weight: 600;
+}
+.abc-sheet-dark .abcjs-lyric {
+  fill: #2ee6a6 !important;
+}
+.abc-sheet-dark .abcjs-note_selected path {
+  fill: #f59e0b !important;
+}

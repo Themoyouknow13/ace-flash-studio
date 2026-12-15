@@ -1,0 +1,27 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+
+# Local runtime state, browser profile, logs, and temporary files
+studio-data/
+tmp/
+*.log
+*.tmp
+
+# Local cloned upstream engine & Python ROCm virtual environment (installed via scripts/setup-engine.ps1)
+engine/
+
+# Compiled native launcher binary (rebuild with scripts/build-launcher.ps1)
+ACE Flash Studio.exe
+
+# Python caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Environment & OS files
+.env
+.env.*
+.DS_Store
+Thumbs.db
+desktop.ini
