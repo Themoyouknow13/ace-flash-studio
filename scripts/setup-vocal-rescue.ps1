@@ -2,13 +2,17 @@
 .SYNOPSIS
   Installs the isolated Vocal Rescue (Tier 3: BS-RoFormer + MelBand-RoFormer De-Reverb
   + Apollo) and Zero-Shot Singing Voice Conversion (Tier 4: Seed-VC + BigVGAN v2)
-  runtime in Python 3.11 + AMD ROCm 10.2.0 PyTorch at
+  runtime in Python 3.11 + NVIDIA CUDA or AMD ROCm PyTorch at
   %USERPROFILE%\.local\share\acemusic\vocal-rescue\.venv without touching the
   running acemusic engine venv or Demucs CPU stems venv.
 #>
 [CmdletBinding()]
 param(
     [string]$TargetDir = (Join-Path $env:USERPROFILE ".local\share\acemusic\vocal-rescue"),
+    [ValidateSet("auto", "cuda", "rocm")]
+    [string]$Backend = "auto",
+    [ValidateSet("cu126", "cu124")]
+    [string]$CudaTag = "cu126",
     [switch]$SkipSeedVC,
     [switch]$ForceReinstallVenv
 )
@@ -40,24 +44,39 @@ if ($ForceReinstallVenv -and (Test-Path $VenvDir)) {
     Remove-Item -Path $VenvDir -Recurse -Force
 }
 
-Write-Host "[1/6] Creating isolated Python 3.11 venv at $VenvDir..." -ForegroundColor Cyan
+if ($Backend -eq "auto") {
+    $nvSmi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
+    if ($nvSmi) {
+        try {
+            $nvOut = & $nvSmi.Source --query-gpu=name --format=csv,noheader 2>$null
+            if ($LASTEXITCODE -eq 0 -and $nvOut) { $Backend = "cuda" }
+        } catch {}
+    }
+    if ($Backend -eq "auto") {
+        $gpus = Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name
+        if ($gpus -match "NVIDIA|GeForce|RTX") { $Backend = "cuda" }
+        elseif ($gpus -match "AMD|Radeon") { $Backend = "rocm" }
+        else { $Backend = "cuda" }
+    }
+}
+
+Write-Host "[1/6] Creating isolated Python 3.11 venv at $VenvDir ($Backend)..." -ForegroundColor Cyan
 if (-not (Test-Path (Join-Path $VenvDir "Scripts\python.exe"))) {
     & $UvPath venv $VenvDir --python 3.11
     if ($LASTEXITCODE -ne 0) { throw "Failed creating Python 3.11 venv for Vocal Rescue" }
 }
 $PyExe = Join-Path $VenvDir "Scripts\python.exe"
 
-Write-Host "[2/6] Verifying/installing AMD ROCm 10.2.0 PyTorch (gfx1201, cp311)..." -ForegroundColor Cyan
-function Test-RocmTorch {
-    $env:TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL = "1"
+Write-Host "[2/6] Verifying/installing GPU PyTorch ($Backend, cp311)..." -ForegroundColor Cyan
+function Test-GpuTorch {
+    if ($Backend -eq "rocm") { $env:TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL = "1" }
     $code = @"
 import torch, torch.nn.functional as F
 assert torch.cuda.is_available(), 'torch.cuda.is_available() is False'
-assert getattr(torch.version, 'hip', None), 'torch.version.hip is missing'
 q = torch.randn(1, 2, 32, 32, device='cuda', dtype=torch.float32)
 o = F.scaled_dot_product_attention(q, q, q)
 assert torch.isfinite(o).all(), 'SDPA non-finite'
-print('ROCM_TORCH_OK', torch.__version__, 'HIP:', torch.version.hip, 'GPU:', torch.cuda.get_device_name(0))
+print('GPU_TORCH_OK', torch.__version__, 'GPU:', torch.cuda.get_device_name(0))
 "@
     $prev = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
@@ -71,25 +90,31 @@ print('ROCM_TORCH_OK', torch.__version__, 'HIP:', torch.version.hip, 'GPU:', tor
 
 $TorchOk = $false
 if (Test-Path (Join-Path $VenvDir "Lib\site-packages\torch\__init__.py")) {
-    $TorchOk = Test-RocmTorch
+    $TorchOk = Test-GpuTorch
 }
 if (-not $TorchOk) {
-    $TorchSpec = @(
-        "torch[device-gfx1201]==2.15.0+rocm10.2.0",
-        "torchvision[device-gfx1201]==0.29.2+rocm10.2.0",
-        "torchaudio==2.11.1+rocm10.2.0"
-    )
-    & $UvPath pip install --python $PyExe `
-        --index-url "https://stable.repo.amd.com/rocm/whl-next/" `
-        --extra-index-url "https://pypi.org/simple" `
-        --index-strategy unsafe-best-match `
-        @TorchSpec
-    if ($LASTEXITCODE -ne 0 -or -not (Test-RocmTorch)) {
-        throw "Failed installing/verifying ROCm 10.2.0 PyTorch in $VenvDir"
+    if ($Backend -eq "rocm") {
+        $TorchSpec = @(
+            "torch[device-gfx1201]==2.15.0+rocm10.2.0",
+            "torchvision[device-gfx1201]==0.29.2+rocm10.2.0",
+            "torchaudio==2.11.1+rocm10.2.0"
+        )
+        & $UvPath pip install --python $PyExe `
+            --index-url "https://stable.repo.amd.com/rocm/whl-next/" `
+            --extra-index-url "https://pypi.org/simple" `
+            --index-strategy unsafe-best-match `
+            @TorchSpec
+    } else {
+        & $UvPath pip install --python $PyExe `
+            "torch" "torchvision" "torchaudio" `
+            --index-url "https://download.pytorch.org/whl/$CudaTag"
+    }
+    if ($LASTEXITCODE -ne 0 -or -not (Test-GpuTorch)) {
+        throw "Failed installing/verifying $Backend PyTorch in $VenvDir"
     }
 }
 
-Write-Host "[3/6] Freezing ROCm PyTorch constraints and installing audio-separator + Seed-VC deps..." -ForegroundColor Cyan
+Write-Host "[3/6] Freezing PyTorch constraints and installing audio-separator + Seed-VC deps..." -ForegroundColor Cyan
 $PinScript = @'
 import torch, torchvision, torchaudio
 for mod, name in [(torch, 'torch'), (torchvision, 'torchvision'), (torchaudio, 'torchaudio')]:
@@ -118,11 +143,19 @@ $Deps = @(
     "rotary-embedding-torch>=0.6.1,<0.7.0",
     "numpy>=2"
 )
-& $UvPath pip install --python $PyExe `
-    -c $ConstraintFile `
-    --extra-index-url "https://stable.repo.amd.com/rocm/whl-next/" `
-    --index-strategy unsafe-best-match `
-    @Deps
+if ($Backend -eq "rocm") {
+    & $UvPath pip install --python $PyExe `
+        -c $ConstraintFile `
+        --extra-index-url "https://stable.repo.amd.com/rocm/whl-next/" `
+        --index-strategy unsafe-best-match `
+        @Deps
+} else {
+    & $UvPath pip install --python $PyExe `
+        -c $ConstraintFile `
+        --extra-index-url "https://download.pytorch.org/whl/$CudaTag" `
+        --index-strategy unsafe-best-match `
+        @Deps
+}
 if ($LASTEXITCODE -ne 0) { throw "Failed installing audio-separator + vocal restoration dependencies" }
 
 # Install descript-audio-codec with --no-deps to avoid descript-audiotools' stale protobuf<3.20 pin
@@ -130,9 +163,9 @@ if ($LASTEXITCODE -ne 0) { throw "Failed installing audio-separator + vocal rest
 & $UvPath pip install --python $PyExe --no-deps "descript-audio-codec>=1.0.0"
 if ($LASTEXITCODE -ne 0) { throw "Failed installing descript-audio-codec" }
 
-# Guarantee ROCm torch was NOT replaced
-if (-not (Test-RocmTorch)) {
-    throw "ROCm PyTorch was overwritten during package installation!"
+# Guarantee GPU torch was NOT replaced
+if (-not (Test-GpuTorch)) {
+    throw "GPU PyTorch was overwritten during package installation!"
 }
 
 Write-Host "[4/6] Cloning Seed-VC repository..." -ForegroundColor Cyan
@@ -227,8 +260,8 @@ for name, p in [('dac', site_dac), ('dac.nn', site_dac / 'nn')]:
         mod.__package__ = name
         sys.modules[name] = mod
 from dac.nn.quantize import VectorQuantize
-assert torch.cuda.is_available() and getattr(torch.version, 'hip', None)
-print('VOCAL_RESCUE_OK', torch.__version__, 'HIP:', torch.version.hip)
+assert torch.cuda.is_available()
+print('VOCAL_RESCUE_OK', torch.__version__, 'GPU:', torch.cuda.get_device_name(0))
 "@
 $VerifyPy | & $PyExe -
 if ($LASTEXITCODE -ne 0) { throw "Final Vocal Rescue verification failed" }

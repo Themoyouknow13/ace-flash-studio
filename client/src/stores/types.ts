@@ -147,6 +147,7 @@ export interface GpuSnapshot {
   ts: number;
   gpuName: string;
   arch: string;
+  backend?: "cuda" | "rocm" | "cpu" | "unknown";
   vramUsedBytes: number;
   vramTotalBytes: number;
   gpuUtilPct: number;
@@ -296,12 +297,140 @@ export interface VoiceRefInfo {
   updatedAt: number;
 }
 
+export type VocalRole = "none" | "dj_tool_phrase" | "sample_hook" | "verse_chorus_narrative";
+
+export interface SectionSpec {
+  name: string;
+  cue?: string;
+  has_vocals: boolean;
+  exact_line_count: number;
+  max_syllables_per_bar: number;
+  bars?: number;
+  is_refrain?: boolean;
+  role_note?: string;
+}
+
+export interface ReferenceBreakdown {
+  reference_title?: string;
+  reference_artist?: string;
+  genre: string;
+  subgenre: string;
+  bpm: number;
+  meter: string;
+  rhythmic_feel: string;
+  vocal_role: VocalRole;
+  vocal_delivery: string;
+  vocal_coverage_pct: number;
+  section_map: SectionSpec[];
+  genre_subject_domain: string;
+  forbidden_genre_tropes: string[];
+}
+
+export interface SongPremise {
+  subject_situation: string;
+  pov_and_intent: string;
+  emotional_progression: string;
+  summary: string;
+}
+
+export interface DjToolConstraints {
+  max_phrases: number;
+  allowed_slots: string[];
+  empty_drop_sections: string[];
+}
+
+export interface LyricBrief {
+  genre: string;
+  subgenre: string;
+  bpm: number;
+  meter: string;
+  rhythmic_feel: string;
+  vocal_role: VocalRole;
+  vocal_delivery: string;
+  vocal_coverage_pct: number;
+  phrasing_cadence: string;
+  syllable_tolerance: number;
+  section_blueprint: SectionSpec[];
+  song_premise: SongPremise;
+  genre_subject_domain: string;
+  forbidden_genre_tropes: string[];
+  crutch_word_blocklist: string[];
+  dj_tool_constraints?: DjToolConstraints;
+}
+
+export type ViolationCategory =
+  | "structure"
+  | "empty_section"
+  | "syllable_budget"
+  | "repetition"
+  | "crutch_word"
+  | "cross_genre_bleed"
+  | "meaning_coherence"
+  | "premise_drift"
+  | "dj_tool_violation"
+  | "format";
+
+export interface LyricViolation {
+  code: string;
+  category: ViolationCategory;
+  severity: "error";
+  section?: string;
+  lineNumber?: number;
+  message: string;
+  offendingText?: string;
+  expected?: string | number;
+  actual?: string | number;
+}
+
+export interface SectionValidationSummary {
+  name: string;
+  hasVocals: boolean;
+  expectedLines: number;
+  actualLines: number;
+  maxSyllablesAllowed: number;
+  maxSyllablesObserved: number;
+}
+
+export interface LyricValidationResult {
+  passed: boolean;
+  violations: LyricViolation[];
+  metrics: {
+    totalVocalLines: number;
+    sectionSummaries: SectionValidationSummary[];
+  };
+  semanticAudit?: {
+    executed: boolean;
+    passed: boolean;
+    readerSummary?: string;
+    skippedReason?: string;
+  };
+}
+
+export interface LyricPipelineResult {
+  ok: boolean;
+  lyrics?: string;
+  lastDraft?: string;
+  brief: LyricBrief;
+  validation: LyricValidationResult;
+  attempts: number;
+  error?: string;
+}
+
+export interface PreRenderGateResult {
+  passed: boolean;
+  mode: "instrumental" | "strict_brief" | "baseline_manual";
+  violations: LyricViolation[];
+  validation?: LyricValidationResult;
+  summary: string;
+}
+
 export type QueueJobStatus = "queued" | "running" | "complete" | "failed" | "cancelled";
 
 export interface QueueJobSpec {
   title: string;
   caption: string;
   lyrics: string;
+  lyricBrief?: LyricBrief;
   bpm?: number | null;
   keyscale?: string | null;
   timesignature?: string | null;
@@ -373,4 +502,173 @@ export interface PipelineTelemetry {
   elapsedSec: number;
   forkSource?: string;
   forkCutSec?: number;
+}
+
+export interface SpectralBandReport {
+  name: string;
+  lowHz: number;
+  highHz: number;
+  energyPct: number;
+  relativeDb: number;
+  sideMidDb: number | null;
+}
+
+export interface PlaceToCheck {
+  kind: string;
+  label: string;
+  timeSec: number;
+  metric: string;
+  severity: "info" | "warn" | "alert";
+}
+
+export interface TimelineCurvePoint {
+  tRatio: number;
+  timeSec: number;
+  rmsDb: number;
+  brightPct: number;
+  widthDb: number;
+  correlation: number;
+}
+
+export interface SoundAnalysisReport {
+  schema: "ace-sound-analysis-v1";
+  sessionId: string;
+  title?: string;
+  analyzedAt: string;
+  durationSec: number;
+  sampleRate: number;
+  integratedLufs: number;
+  lraLu: number;
+  truePeakDbTp: number;
+  samplePeakDb: number;
+  rmsDb: number;
+  crestDb: number;
+  correlation: number;
+  centroidHz: number;
+  hfRatioDb: number;
+  flatPeakEvents: number;
+  richnessScore: number;
+  masteringScore: number;
+  spectralBands: SpectralBandReport[];
+  placesToCheck: PlaceToCheck[];
+  timelineCurve: TimelineCurvePoint[];
+}
+
+export interface ReplayDataSummary {
+  hasReplayData: boolean;
+  checkpoint?: string;
+  tokenCount: number;
+  estimatedDurationSec: number;
+  planText: string;
+  metadata?: {
+    bpm?: number;
+    keyscale?: string;
+    timesignature?: number | string;
+    duration?: number;
+  };
+  abc: string;
+  options: {
+    sampler: string;
+    steps: number;
+    seed: number;
+    redo: number;
+    cfg_scale: number;
+  };
+  musicTokensCsv?: string;
+}
+
+export interface ReplayRenderResult {
+  ok: boolean;
+  newSessionId: string;
+  title: string;
+  tokenCount: number;
+  durationSec: number;
+  sampler: string;
+  steps: number;
+  seed: number;
+  redo: number;
+  ditSeconds: number;
+}
+
+export interface ReleaseExportResult {
+  ok: boolean;
+  fileName: string;
+  folderPath: string;
+  format: string;
+  sampleRate: number;
+  targetLufs: number | null;
+  tagged: boolean;
+  sha256: string;
+  before: { integratedLufs: number; lraLu: number; truePeakDbTp: number };
+  after: { integratedLufs: number; lraLu: number; truePeakDbTp: number };
+}
+
+export interface MatcheringResult {
+  ok: boolean;
+  sessionId: string;
+  wavFileName: string;
+  flacFileName: string;
+  before: { integratedLufs: number; truePeakDbTp: number };
+  reference: { integratedLufs: number; truePeakDbTp: number };
+  after: { integratedLufs: number; truePeakDbTp: number };
+  importedSessionId?: string;
+}
+
+export interface VideoExportResult {
+  ok: boolean;
+  sessionId: string;
+  fileName: string;
+  lrcFileName: string | null;
+  folderPath: string;
+  aspect: "16:9" | "9:16" | "1:1";
+  resolution: string;
+  visualizer: "waveform" | "spectrum" | "ring" | "sleeve";
+  durationSec: number;
+  wordCount: number;
+  sizeBytes: number;
+}
+
+export interface TimedNoteEvent {
+  startSec: number;
+  endSec: number;
+  midi: number;
+  track: number;
+}
+
+export interface TimedChordEvent {
+  startSec: number;
+  endSec: number;
+  label: string;
+}
+
+export interface TimedBeatEvent {
+  timeSec: number;
+  beat: number;
+  meterNum: number;
+  meterDen: number;
+}
+
+export interface TimedTranscriptionEvents {
+  notes: TimedNoteEvent[];
+  chords: TimedChordEvent[];
+  beats: TimedBeatEvent[];
+  structures: Array<{ startSec: number; endSec: number; label: string }>;
+}
+
+export interface AceStepStatus {
+  installed: boolean;
+  running: boolean;
+  url: string;
+  installDir: string;
+  pid: number | null;
+  lastError: string | null;
+  logs?: string[];
+}
+
+export interface McpActivityEntry {
+  ts: number;
+  method: string;
+  tool?: string;
+  ok: boolean;
+  summary: string;
 }

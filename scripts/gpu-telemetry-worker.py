@@ -1,8 +1,8 @@
-"""Persistent 1 Hz Windows GPU + System RAM telemetry worker for AMD RX 9070 XT.
+"""Persistent 1 Hz Windows GPU + System RAM telemetry worker (NVIDIA CUDA + AMD ROCm).
 
-Zero external dependencies: uses Windows Registry for total VRAM, pdh.dll for live
-dedicated VRAM usage & GPU engine utilization, kernel32 GlobalMemoryStatusEx for RAM,
-and optionally probes atiadlxx.dll (AMD ADL2) for temperature/power/clock/fan.
+Zero external dependencies:
+- Probes nvidia-smi when an NVIDIA GPU is present for exact VRAM/util/temp/power/clock/fan.
+- Otherwise probes Windows Registry + PDH dedicated VRAM/engine counters + optional AMD ADL2.
 """
 
 from __future__ import annotations
@@ -10,16 +10,76 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 import json
+import shutil
+import subprocess
 import sys
 import time
 import winreg
 
-# ---------------------------------------------------------------------------
-# Registry GPU Info
-# ---------------------------------------------------------------------------
-def read_amd_registry_info() -> tuple[str, int]:
-    name = "AMD Radeon RX 9070 XT"
+
+def probe_nvidia_smi() -> dict[str, object] | None:
+    exe = shutil.which("nvidia-smi")
+    if not exe:
+        return None
+    try:
+        res = subprocess.run(
+            [
+                exe,
+                "--query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw,clocks.current.graphics,fan.speed",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            return None
+        line = res.stdout.strip().splitlines()[0]
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 5:
+            return None
+
+        def _num(idx: int) -> float | None:
+            if idx >= len(parts):
+                return None
+            val = parts[idx]
+            if not val or val in ("[N/A]", "N/A", "[Not Supported]"):
+                return None
+            try:
+                return float(val)
+            except ValueError:
+                return None
+
+        mem_used_mb = _num(1) or 0.0
+        mem_total_mb = _num(2) or 0.0
+        util = _num(3) or 0.0
+        temp = _num(4)
+        power = _num(5)
+        clock = _num(6)
+        fan = _num(7)
+        return {
+            "gpuName": parts[0] or "NVIDIA GPU",
+            "arch": "cuda",
+            "backend": "cuda",
+            "vramUsedBytes": int(mem_used_mb * 1024 * 1024),
+            "vramTotalBytes": int(mem_total_mb * 1024 * 1024),
+            "gpuUtilPct": round(min(100.0, max(0.0, util)), 1),
+            "computeUtilPct": round(min(100.0, max(0.0, util)), 1),
+            "tempC": round(temp, 1) if temp is not None else None,
+            "powerW": round(power, 1) if power is not None else None,
+            "clockMhz": int(clock) if clock is not None else None,
+            "fanRpm": int(fan) if fan is not None else None,
+        }
+    except Exception:
+        return None
+
+
+def read_registry_gpu_info() -> tuple[str, int, str]:
+    fallback_name = "Local GPU"
+    best_name = fallback_name
     vram_total = 0
+    best_backend = "unknown"
     base_key = r"SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
     try:
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base_key) as root:
@@ -35,28 +95,37 @@ def read_amd_registry_info() -> tuple[str, int]:
                 try:
                     with winreg.OpenKey(root, sub) as k:
                         desc, _ = winreg.QueryValueEx(k, "DriverDesc")
-                        if "AMD" in str(desc) or "Radeon" in str(desc):
-                            name = str(desc)
-                            try:
-                                qw, _ = winreg.QueryValueEx(k, "HardwareInformation.qwMemorySize")
-                                if isinstance(qw, int) and qw > vram_total:
-                                    vram_total = qw
-                                elif isinstance(qw, bytes) and len(qw) >= 8:
-                                    val = int.from_bytes(qw[:8], "little")
-                                    if val > vram_total:
-                                        vram_total = val
-                            except OSError:
-                                pass
+                        desc_str = str(desc)
+                        mem = 0
+                        try:
+                            qw, _ = winreg.QueryValueEx(k, "HardwareInformation.qwMemorySize")
+                            if isinstance(qw, int):
+                                mem = qw
+                            elif isinstance(qw, bytes) and len(qw) >= 8:
+                                mem = int.from_bytes(qw[:8], "little")
+                        except OSError:
+                            pass
+                        low = desc_str.lower()
+                        is_amd = "amd" in low or "radeon" in low
+                        is_nv = "nvidia" in low or "geforce" in low or "rtx" in low
+                        if is_nv and mem >= vram_total:
+                            best_name = desc_str
+                            vram_total = mem
+                            best_backend = "cuda"
+                        elif is_amd and (best_backend != "cuda" or mem > vram_total):
+                            best_name = desc_str
+                            vram_total = mem
+                            best_backend = "rocm"
+                        elif best_name == fallback_name and mem > vram_total:
+                            best_name = desc_str
+                            vram_total = mem
                 except OSError:
                     continue
     except OSError:
         pass
-    return name, vram_total
+    return best_name, vram_total, best_backend
 
 
-# ---------------------------------------------------------------------------
-# Windows RAM via GlobalMemoryStatusEx
-# ---------------------------------------------------------------------------
 class MEMORYSTATUSEX(ctypes.Structure):
     _fields_ = [
         ("dwLength", wintypes.DWORD),
@@ -82,9 +151,6 @@ def read_ram() -> tuple[int, int]:
     return 0, 0
 
 
-# ---------------------------------------------------------------------------
-# Windows PDH GPU Counters
-# ---------------------------------------------------------------------------
 pdh = ctypes.windll.pdh
 PDH_FMT_DOUBLE = 0x00000200
 PDH_MORE_DATA = 0x800007D2
@@ -138,9 +204,6 @@ def read_counter_array(counter: wintypes.HANDLE) -> list[tuple[str, float]]:
     return out
 
 
-# ---------------------------------------------------------------------------
-# Optional AMD Display Library (atiadlxx.dll) for Temp / Power / Clock / Fan
-# ---------------------------------------------------------------------------
 class AdlProbe:
     def __init__(self) -> None:
         self.ok = False
@@ -172,7 +235,6 @@ class AdlProbe:
             if self.dll.ADL2_Adapter_NumberOfAdapters_Get(self.ctx, ctypes.byref(num_adapters)) != 0 or num_adapters.value <= 0:
                 return
 
-            # AdapterInfo struct (404 bytes typically) - probe active AMD adapter safely
             class AdapterInfo(ctypes.Structure):
                 _fields_ = [
                     ("iSize", ctypes.c_int),
@@ -227,7 +289,6 @@ class AdlProbe:
                     ctypes.POINTER(ctypes.c_int),
                 ]
                 self.dll.ADL2_OverdriveN_Temperature_Get.restype = ctypes.c_int
-                # 1 = core edge temperature (millidegrees C)
                 if self.dll.ADL2_OverdriveN_Temperature_Get(self.ctx, self.adapter_idx, 1, ctypes.byref(temp)) == 0:
                     if 1000 <= temp.value <= 130000:
                         out["tempC"] = round(temp.value / 1000.0, 1)
@@ -237,7 +298,6 @@ class AdlProbe:
             pass
 
         try:
-            # Query ADL2_New_QueryPMLogData_Get if available: ADLPMLogDataOutput has sensors[256] (each int support, int value)
             if hasattr(self.dll, "ADL2_New_QueryPMLogData_Get"):
                 class SingleSensorData(ctypes.Structure):
                     _fields_ = [("supported", ctypes.c_int), ("value", ctypes.c_int)]
@@ -254,7 +314,6 @@ class AdlProbe:
                 ]
                 self.dll.ADL2_New_QueryPMLogData_Get.restype = ctypes.c_int
                 if self.dll.ADL2_New_QueryPMLogData_Get(self.ctx, self.adapter_idx, ctypes.byref(data)) == 0:
-                    # ADL_PMLOG_CLK_GFXCLK=1, ADL_PMLOG_TEMPERATURE_EDGE=8, ADL_PMLOG_FAN_RPM=13, ADL_PMLOG_ASIC_POWER=29
                     if data.sensors[1].supported and data.sensors[1].value > 0:
                         out["clockMhz"] = int(data.sensors[1].value)
                     if out["tempC"] is None and data.sensors[8].supported and data.sensors[8].value > 0:
@@ -276,14 +335,17 @@ class AdlProbe:
 
 
 def main() -> None:
-    gpu_name, vram_total = read_amd_registry_info()
-    adl = AdlProbe()
+    first_nv = probe_nvidia_smi()
+    use_nvidia = first_nv is not None
+
+    gpu_name, vram_total, reg_backend = read_registry_gpu_info()
+    adl = None if use_nvidia else AdlProbe()
 
     query = wintypes.HANDLE(0)
     c_vram = wintypes.HANDLE(0)
     c_eng = wintypes.HANDLE(0)
     pdh_ok = False
-    if pdh.PdhOpenQueryW(None, None, ctypes.byref(query)) == 0:
+    if not use_nvidia and pdh.PdhOpenQueryW(None, None, ctypes.byref(query)) == 0:
         r1 = pdh.PdhAddEnglishCounterW(query, r"\GPU Adapter Memory(*)\Dedicated Usage", None, ctypes.byref(c_vram))
         r2 = pdh.PdhAddEnglishCounterW(query, r"\GPU Engine(*)\Utilization Percentage", None, ctypes.byref(c_eng))
         if r1 == 0 and r2 == 0:
@@ -292,40 +354,51 @@ def main() -> None:
 
     try:
         while True:
-            vram_used = 0
-            gpu_util = 0.0
-            compute_util = 0.0
-            if pdh_ok:
-                pdh.PdhCollectQueryData(query)
-                vrams = read_counter_array(c_vram)
-                if vrams:
-                    vram_used = int(max(v for _, v in vrams))
-                engs = read_counter_array(c_eng)
-                util_3d = 0.0
-                util_comp = 0.0
-                for name, val in engs:
-                    low = name.lower()
-                    if "engtype_compute" in low:
-                        util_comp += val
-                    elif "engtype_3d" in low:
-                        util_3d += val
-                compute_util = round(min(100.0, max(0.0, util_comp)), 1)
-                gpu_util = round(min(100.0, max(0.0, max(util_comp, util_3d))), 1)
-
             ram_used, ram_total = read_ram()
-            sensors = adl.sample()
-            payload = {
-                "ts": time.time(),
-                "gpuName": gpu_name,
-                "arch": "gfx1201",
-                "vramUsedBytes": vram_used,
-                "vramTotalBytes": vram_total,
-                "gpuUtilPct": gpu_util,
-                "computeUtilPct": compute_util,
-                "ramUsedBytes": ram_used,
-                "ramTotalBytes": ram_total,
-                **sensors,
-            }
+            if use_nvidia:
+                nv = probe_nvidia_smi() or first_nv or {}
+                payload = {
+                    "ts": time.time(),
+                    "ramUsedBytes": ram_used,
+                    "ramTotalBytes": ram_total,
+                    **nv,
+                }
+            else:
+                vram_used = 0
+                gpu_util = 0.0
+                compute_util = 0.0
+                if pdh_ok:
+                    pdh.PdhCollectQueryData(query)
+                    vrams = read_counter_array(c_vram)
+                    if vrams:
+                        vram_used = int(max(v for _, v in vrams))
+                    engs = read_counter_array(c_eng)
+                    util_3d = 0.0
+                    util_comp = 0.0
+                    for name, val in engs:
+                        low = name.lower()
+                        if "engtype_compute" in low:
+                            util_comp += val
+                        elif "engtype_3d" in low:
+                            util_3d += val
+                    compute_util = round(min(100.0, max(0.0, util_comp)), 1)
+                    gpu_util = round(min(100.0, max(0.0, max(util_comp, util_3d))), 1)
+
+                sensors = adl.sample() if adl else {"tempC": None, "powerW": None, "clockMhz": None, "fanRpm": None}
+                arch = "gfx1201" if "9070" in gpu_name else reg_backend
+                payload = {
+                    "ts": time.time(),
+                    "gpuName": gpu_name,
+                    "arch": arch,
+                    "backend": reg_backend,
+                    "vramUsedBytes": vram_used,
+                    "vramTotalBytes": vram_total,
+                    "gpuUtilPct": gpu_util,
+                    "computeUtilPct": compute_util,
+                    "ramUsedBytes": ram_used,
+                    "ramTotalBytes": ram_total,
+                    **sensors,
+                }
             sys.stdout.write(json.dumps(payload) + "\n")
             sys.stdout.flush()
             time.sleep(1.0)
@@ -334,7 +407,8 @@ def main() -> None:
     finally:
         if pdh_ok:
             pdh.PdhCloseQuery(query)
-        adl.close()
+        if adl:
+            adl.close()
 
 
 if __name__ == "__main__":

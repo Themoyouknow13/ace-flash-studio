@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { aceClient, type BridgeHealth } from "../api/aceClient.ts";
 import { useSessionStore } from "./useSessionStore.ts";
-import type { AceInfo, DaemonPrefs, GpuSnapshot, QueueJob } from "./types.ts";
+import type { AceInfo, DaemonPrefs, GpuSnapshot, McpActivityEntry, QueueJob } from "./types.ts";
 
 export interface DaemonLogEntry {
   ts: number;
@@ -21,6 +21,7 @@ interface DaemonStore {
   prefs: DaemonPrefs;
   sheetsageStatus: { ready: boolean; folder?: string; device?: string; error?: string } | null;
   queueJobs: QueueJob[];
+  mcpActivity: McpActivityEntry[];
   stemProgress: { sessionId: string; model: string; stage: string; pct: number; message: string } | null;
   vocalRescueProgress: {
     sessionId: string;
@@ -49,6 +50,17 @@ interface DaemonStore {
 let wsInstance: WebSocket | null = null;
 let pollTimer: number | null = null;
 
+/** Strips vendor prefixes so long GPU model strings fit compact studio badges cleanly. */
+export function formatShortGpuName(name?: string | null): string {
+  if (!name || !name.trim()) return "LOCAL GPU";
+  return (
+    name
+      .trim()
+      .replace(/^(?:AMD\s+Radeon\s+|NVIDIA\s+GeForce\s+|NVIDIA\s+)/i, "")
+      .trim() || "LOCAL GPU"
+  );
+}
+
 function formatBridgeError(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);
   if (msg.includes("Failed to fetch")) {
@@ -76,6 +88,7 @@ export const useDaemonStore = create<DaemonStore>((set, get) => ({
   },
   sheetsageStatus: null,
   queueJobs: [],
+  mcpActivity: [],
   stemProgress: null,
   vocalRescueProgress: null,
   loopDepth: 2,
@@ -145,6 +158,8 @@ export const useDaemonStore = create<DaemonStore>((set, get) => ({
           const sess = useSessionStore.getState();
           void sess.refreshLibrary();
           void sess.refreshPrompts();
+        } else if (msg.type === "mcp_activity" && msg.entry) {
+          set((s) => ({ mcpActivity: [...s.mcpActivity.slice(-49), msg.entry as McpActivityEntry] }));
         } else if (msg.type === "task_log") {
           set((s) => {
             const prev = s.taskLogs && s.taskLogs.task === msg.task ? s.taskLogs.lines : [];

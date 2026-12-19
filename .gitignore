@@ -1,18 +1,26 @@
 # Dependencies & build outputs
 node_modules/
 dist/
+.vite/
+coverage/
+*.tsbuildinfo
 
 # Local runtime state, browser profile, logs, and temporary files
 studio-data/
 tmp/
 *.log
 *.tmp
+*.bak
 
-# Local cloned upstream engine & Python ROCm virtual environment (installed via scripts/setup-engine.ps1)
+# Local cloned upstream engine & Python virtual environments (installed via scripts/setup-engine.ps1)
 engine/
+.venv/
+.venv-*/
 
-# Compiled native launcher binary (rebuild with scripts/build-launcher.ps1)
+# Compiled native launcher binaries & shortcuts (rebuild with scripts/build-launcher.ps1)
 ACE Flash Studio.exe
+*.exe
+*.lnk
 
 # Python caches
 __pycache__/
@@ -22,6 +30,7 @@ __pycache__/
 # Environment & OS files
 .env
 .env.*
+!.env.example
 .DS_Store
 Thumbs.db
 desktop.ini

@@ -12,7 +12,15 @@ Set-Location $RepoRoot
 
 $IconPath = Join-Path $RepoRoot "assets\ace-flash-studio.ico"
 $BuildIconScript = Join-Path $RepoRoot "scripts\build-icon.py"
-$VenvPython = Join-Path $RepoRoot "engine\.venv-rocm\Scripts\python.exe"
+$VenvPython = @(
+    (Join-Path $RepoRoot "engine\.venv-cuda\Scripts\python.exe"),
+    (Join-Path $RepoRoot "engine\.venv-rocm\Scripts\python.exe"),
+    (Join-Path $RepoRoot "engine\.venv\Scripts\python.exe")
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $VenvPython) {
+    $sysPy = Get-Command python -ErrorAction SilentlyContinue
+    if ($sysPy) { $VenvPython = $sysPy.Source }
+}
 $SourceCs = Join-Path $RepoRoot "launcher\AceFlashStudioLauncher.cs"
 $OutExe = Join-Path $RepoRoot "ACE Flash Studio.exe"
 $CscExe = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
@@ -75,7 +83,7 @@ try {
         $Shortcut.TargetPath = $OutExe
         $Shortcut.WorkingDirectory = $RepoRoot
         $Shortcut.IconLocation = "$OutExe,0"
-        $Shortcut.Description = ("ACE Flash Studio " + [char]0x2014 + " Local RX 9070 XT Music DAW")
+        $Shortcut.Description = ("ACE Flash Studio " + [char]0x2014 + " Local AI Music DAW")
         $Shortcut.Save()
         [System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($Shortcut) | Out-Null
         Write-Host "Installed shortcut: $LnkPath" -ForegroundColor Green

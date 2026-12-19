@@ -14,12 +14,42 @@ export interface DaemonLogLine {
 export interface DaemonPaths {
   aceExe: string;
   rocmPython: string;
+  enginePython: string;
+  engineBackend: "cuda" | "rocm" | "unknown";
   modelsDir: string;
   songsDir: string;
   sheetsageDir: string;
   stemsDir: string;
   vocalRescueDir: string;
   daemonUrl: string;
+}
+
+function resolveEnginePython(repoRoot: string): {
+  pythonPath: string;
+  backend: "cuda" | "rocm" | "unknown";
+} {
+  if (process.env.ACEMUSIC_PYTHON) {
+    const p = process.env.ACEMUSIC_PYTHON;
+    const low = p.toLowerCase();
+    return {
+      pythonPath: p,
+      backend: low.includes("rocm") ? "rocm" : low.includes("cuda") ? "cuda" : "unknown",
+    };
+  }
+  const candidates: Array<{ path: string; backend: "cuda" | "rocm" | "unknown" }> = [
+    { path: path.join(repoRoot, "engine", ".venv-cuda", "Scripts", "python.exe"), backend: "cuda" },
+    { path: path.join(repoRoot, "engine", ".venv-rocm", "Scripts", "python.exe"), backend: "rocm" },
+    { path: path.join(repoRoot, "engine", ".venv", "Scripts", "python.exe"), backend: "unknown" },
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c.path)) {
+      return { pythonPath: c.path, backend: c.backend };
+    }
+  }
+  return {
+    pythonPath: path.join(repoRoot, "engine", ".venv-rocm", "Scripts", "python.exe"),
+    backend: "unknown",
+  };
 }
 
 export class DaemonManager extends EventEmitter {
@@ -36,11 +66,12 @@ export class DaemonManager extends EventEmitter {
     const whereCl = spawnSync("where", ["cl.exe"], { stdio: "ignore", windowsHide: true });
     this.hasMsvc = whereCl.status === 0;
     const home = os.homedir();
+    const resolved = resolveEnginePython(repoRoot);
     this.paths = {
       aceExe: process.env.ACEMUSIC_BIN || path.join(home, ".local", "bin", "acemusic.exe"),
-      rocmPython:
-        process.env.ACEMUSIC_PYTHON ||
-        path.join(repoRoot, "engine", ".venv-rocm", "Scripts", "python.exe"),
+      rocmPython: resolved.pythonPath,
+      enginePython: resolved.pythonPath,
+      engineBackend: resolved.backend,
       modelsDir:
         process.env.ACEMUSIC_MODELS || path.join(home, ".local", "share", "acemusic", "models"),
       songsDir:
@@ -62,9 +93,11 @@ export class DaemonManager extends EventEmitter {
   }
 
   getInstalledStatus() {
+    const enginePythonExists = fs.existsSync(this.paths.enginePython);
     return {
       aceExeExists: fs.existsSync(this.paths.aceExe),
-      rocmPythonExists: fs.existsSync(this.paths.rocmPython),
+      rocmPythonExists: enginePythonExists,
+      enginePythonExists,
       modelsComplete:
         fs.existsSync(path.join(this.paths.modelsDir, "dit", "config.json")) &&
         fs.existsSync(path.join(this.paths.modelsDir, "decoder", "config.json")) &&
@@ -87,6 +120,16 @@ export class DaemonManager extends EventEmitter {
       seedVcReady:
         fs.existsSync(path.join(this.paths.vocalRescueDir, ".venv", "Scripts", "python.exe")) &&
         fs.existsSync(path.join(this.paths.vocalRescueDir, "seed-vc", "inference.py")),
+      toolsReady: fs.existsSync(
+        path.join(os.homedir(), ".local", "share", "acemusic", "tools", ".venv", "Scripts", "python.exe")
+      ),
+      aceStepReady:
+        fs.existsSync(
+          path.join(os.homedir(), ".local", "share", "acemusic", "acestep-1.5", ".venv", "Scripts", "python.exe")
+        ) &&
+        fs.existsSync(
+          path.join(os.homedir(), ".local", "share", "acemusic", "acestep-1.5", "repo", "acestep", "api_server.py")
+        ),
       hasMsvc: this.hasMsvc,
     } as Record<string, boolean>;
   }
@@ -98,7 +141,7 @@ export class DaemonManager extends EventEmitter {
   async isReachable(): Promise<boolean> {
     try {
       const res = await fetch(`${this.paths.daemonUrl}/api/identity`, {
-        signal: AbortSignal.timeout(1500),
+        signal: AbortSignal.timeout(500),
       });
       if (!res.ok) return false;
       const body = (await res.json()) as { service?: string };
@@ -147,9 +190,9 @@ export class DaemonManager extends EventEmitter {
     if (!fs.existsSync(this.paths.aceExe)) {
       throw new Error(`acemusic.exe not found at ${this.paths.aceExe}. Run scripts/setup-engine.ps1.`);
     }
-    if (!fs.existsSync(this.paths.rocmPython)) {
+    if (!fs.existsSync(this.paths.enginePython)) {
       throw new Error(
-        `ROCm Python not found at ${this.paths.rocmPython}. Run scripts/setup-engine.ps1.`
+        `Engine Python not found at ${this.paths.enginePython}. Run scripts/setup-engine.ps1.`
       );
     }
     fs.mkdirSync(this.paths.songsDir, { recursive: true });
@@ -183,17 +226,20 @@ export class DaemonManager extends EventEmitter {
       this.pushLog("system", "Ignoring compile=true because MSVC (cl.exe) is not installed on Windows.");
     }
 
+    const isRocm = this.paths.engineBackend === "rocm";
     const env: NodeJS.ProcessEnv = {
       ...process.env,
-      ACEMUSIC_PYTHON: this.paths.rocmPython,
-      TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL: "1",
-      MIOPEN_FIND_MODE: "FAST",
+      ACEMUSIC_PYTHON: this.paths.enginePython,
       ACEMUSIC_LOW_VRAM: prefs.lowVram ? "1" : "0",
       ACEMUSIC_AUDIO_VRAM_GIB: prefs.lowVram ? "5.0" : "",
       ACEMUSIC_DECODER_HALF: prefs.decoderHalf ? "1" : "0",
       ACEMUSIC_COMPILE: effectiveCompile ? "1" : "0",
       PYTHONIOENCODING: "utf-8",
     };
+    if (isRocm) {
+      env.TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL = "1";
+      env.MIOPEN_FIND_MODE = "FAST";
+    }
     if (!prefs.lowVram) delete env.ACEMUSIC_AUDIO_VRAM_GIB;
 
     this.activePrefs = prefs;

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -6,6 +6,7 @@ import {
   Dices,
   ListPlus,
   Lock,
+  Maximize2,
   Music,
   Play,
   Plus,
@@ -20,6 +21,8 @@ import { applyDryBoothPrompt, detectReverbTraps } from "../music/vocalPromptGuar
 import { useComposerStore, type GenerationMode } from "../stores/useComposerStore.ts";
 import { useDaemonStore } from "../stores/useDaemonStore.ts";
 import { useSessionStore } from "../stores/useSessionStore.ts";
+import type { PreRenderGateResult } from "../stores/types.ts";
+import { LyricBriefDrawer } from "./LyricBriefDrawer.tsx";
 import type { StudioTab } from "./TopBar.tsx";
 
 const GENRE_CHIPS = [
@@ -80,6 +83,40 @@ const CUE_SUGGESTIONS = [
 
 const QUICK_SECTIONS = ["Intro", "Verse 1", "Pre-Chorus", "Chorus", "Bridge", "Guitar Solo", "Outro"];
 
+const VOCAL_LANGUAGES = [
+  "",
+  "English",
+  "Russian",
+  "Chinese",
+  "Japanese",
+  "Korean",
+  "Spanish",
+  "French",
+  "German",
+  "Italian",
+  "Portuguese",
+  "Ukrainian",
+  "Polish",
+  "Turkish",
+  "Dutch",
+  "Swedish",
+  "Hindi",
+  "Thai",
+  "Vietnamese",
+  "Indonesian",
+  "Malay",
+  "Czech",
+  "Hungarian",
+  "Romanian",
+  "Bulgarian",
+  "Greek",
+  "Norwegian",
+  "Danish",
+  "Serbian",
+  "Tagalog",
+  "Afrikaans",
+];
+
 interface ComposerDeckProps {
   onSelectTab: (tab: StudioTab) => void;
 }
@@ -106,6 +143,8 @@ export const ComposerDeck: React.FC<ComposerDeckProps> = ({ onSelectTab }) => {
   const sampling = useComposerStore((s) => s.sampling);
   const referenceScore = useComposerStore((s) => s.referenceScore);
   const referenceTitle = useComposerStore((s) => s.referenceTitle);
+  const lyricBrief = useComposerStore((s) => s.lyricBrief);
+  const lastLyricValidation = useComposerStore((s) => s.lastLyricValidation);
 
   const setCaption = useComposerStore((s) => s.setCaption);
   const appendCaptionTag = useComposerStore((s) => s.appendCaptionTag);
@@ -116,6 +155,7 @@ export const ComposerDeck: React.FC<ComposerDeckProps> = ({ onSelectTab }) => {
   const setField = useComposerStore((s) => s.setField);
   const randomizeSeed = useComposerStore((s) => s.randomizeSeed);
   const clearReferenceScore = useComposerStore((s) => s.clearReferenceScore);
+  const setLastLyricValidation = useComposerStore((s) => s.setLastLyricValidation);
 
   const bridgeOnline = useDaemonStore((s) => s.bridgeOnline);
   const engineError = useDaemonStore((s) => s.engineError);
@@ -130,6 +170,33 @@ export const ComposerDeck: React.FC<ComposerDeckProps> = ({ onSelectTab }) => {
   const [saveName, setSaveName] = useState("");
   const [saveCategory, setSaveCategory] = useState("");
   const [queueToast, setQueueToast] = useState<string | null>(null);
+  const [briefDrawerOpen, setBriefDrawerOpen] = useState(false);
+  const [vocalLanguage, setVocalLanguage] = useState("");
+  const [expandedEditor, setExpandedEditor] = useState<"caption" | "lyrics" | null>(null);
+  const [editorFontPx, setEditorFontPx] = useState(14);
+  const expandedModalRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!expandedEditor) return;
+    const modalEl = expandedModalRef.current;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.target === modalEl) {
+        e.preventDefault();
+        setEditorFontPx((p) => Math.max(11, Math.min(28, p + (e.deltaY < 0 ? 1 : -1))));
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setExpandedEditor(null);
+      }
+    };
+    modalEl?.addEventListener("wheel", onWheel, { passive: false });
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      modalEl?.removeEventListener("wheel", onWheel);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [expandedEditor]);
 
   const charCount = caption.length + lyrics.length;
   const overLimit = charCount > 4096;
@@ -151,16 +218,24 @@ export const ComposerDeck: React.FC<ComposerDeckProps> = ({ onSelectTab }) => {
     setCaption(`${m1} ${g1} featuring ${i1} and ${i2}, ${v1}, wide spacious analog mix`);
   };
 
+  const withVocalLanguage = (rawCap: string) => {
+    const lang = vocalLanguage.trim();
+    if (!lang || rawCap.toLowerCase().includes(lang.toLowerCase())) return rawCap;
+    return `${rawCap.trim()}, vocals sung in ${lang}`;
+  };
+
   const handleGenerate = async () => {
     if (!caption.trim() || overLimit || !bridgeOnline) return;
     setSubmitting(true);
     try {
+      const capWithLang = withVocalLanguage(caption.trim());
       const finalPrompt = dryBoothGuard
-        ? applyDryBoothPrompt(caption.trim(), lyrics.trim())
-        : { caption: caption.trim(), lyrics: lyrics.trim() };
+        ? applyDryBoothPrompt(capWithLang, lyrics.trim())
+        : { caption: capWithLang, lyrics: lyrics.trim() };
       await generateSong({
         caption: finalPrompt.caption,
         lyrics: finalPrompt.lyrics,
+        lyricBrief: lyricBrief ?? undefined,
         duration: duration ? Number(duration) : null,
         bpm: bpm ? Number(bpm) : null,
         keyscale: keyscale.trim() || null,
@@ -177,7 +252,12 @@ export const ComposerDeck: React.FC<ComposerDeckProps> = ({ onSelectTab }) => {
         redo,
         sampling,
       });
-    } catch {
+    } catch (err) {
+      const payload = (err as { payload?: { lyricValidation?: PreRenderGateResult } }).payload;
+      if (payload?.lyricValidation) {
+        setLastLyricValidation(payload.lyricValidation);
+        setBriefDrawerOpen(true);
+      }
       // useSessionStore holds user-facing error state
     } finally {
       setSubmitting(false);
@@ -187,9 +267,10 @@ export const ComposerDeck: React.FC<ComposerDeckProps> = ({ onSelectTab }) => {
   const handleEnqueue = async (count: number) => {
     if (!caption.trim() || overLimit || !bridgeOnline) return;
     try {
+      const capWithLang = withVocalLanguage(caption.trim());
       const finalPrompt = dryBoothGuard
-        ? applyDryBoothPrompt(caption.trim(), lyrics.trim())
-        : { caption: caption.trim(), lyrics: lyrics.trim() };
+        ? applyDryBoothPrompt(capWithLang, lyrics.trim())
+        : { caption: capWithLang, lyrics: lyrics.trim() };
       const titleGuess =
         saveName.trim() ||
         finalPrompt.lyrics
@@ -203,6 +284,7 @@ export const ComposerDeck: React.FC<ComposerDeckProps> = ({ onSelectTab }) => {
           title: titleGuess,
           caption: finalPrompt.caption,
           lyrics: finalPrompt.lyrics,
+          lyricBrief: lyricBrief ?? undefined,
           bpm: bpm ? Number(bpm) : null,
           keyscale: keyscale.trim() || null,
           timesignature: timesignature || null,
@@ -221,6 +303,11 @@ export const ComposerDeck: React.FC<ComposerDeckProps> = ({ onSelectTab }) => {
       setQueueToast(count > 1 ? `Queued ${count} seed sweep renders!` : "Added to Render Queue!");
       setTimeout(() => setQueueToast(null), 2600);
     } catch (err) {
+      const payload = (err as { payload?: { lyricValidation?: PreRenderGateResult } }).payload;
+      if (payload?.lyricValidation) {
+        setLastLyricValidation(payload.lyricValidation);
+        setBriefDrawerOpen(true);
+      }
       setQueueToast(err instanceof Error ? err.message : String(err));
       setTimeout(() => setQueueToast(null), 3500);
     }
@@ -335,6 +422,13 @@ export const ComposerDeck: React.FC<ComposerDeckProps> = ({ onSelectTab }) => {
                 <Dices className="w-3 h-3" /> Inspire
               </button>
               <button
+                onClick={() => setExpandedEditor("caption")}
+                className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#171E2A] hover:bg-[#212B3B] text-[10px] text-[#CBD5E1] border border-[#2A3446]"
+                title="Open Full-Screen Style & Lyrics Editor (mouse wheel zooms font)"
+              >
+                <Maximize2 className="w-3 h-3" /> Fullscreen
+              </button>
+              <button
                 onClick={() => {
                   if (!saveOpen) {
                     setSaveName(caption.trim().slice(0, 44));
@@ -444,29 +538,61 @@ export const ComposerDeck: React.FC<ComposerDeckProps> = ({ onSelectTab }) => {
 
         {/* Right: Lyrics & Section Arrangement Builder */}
         <div className="col-span-6 flex flex-col gap-2 min-h-0 overflow-hidden">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <span className="hardware-label text-[9px]">
               LYRICS · {sections.length} SECTIONS (EMPTY = INSTRUMENTAL)
             </span>
-            <div className="flex bg-[#0B0E14] rounded border border-[#232B3A] p-0.5">
+            <div className="flex items-center gap-1.5">
               <button
-                onClick={() => setLyricsMode("blocks")}
-                className={`px-2 py-0.5 rounded text-[9px] font-mono-num ${
-                  lyricsMode === "blocks" ? "bg-[#1D2534] text-white" : "text-[#7D889B]"
+                onClick={() => setBriefDrawerOpen((v) => !v)}
+                className={`px-2 py-0.5 rounded text-[9px] font-mono-num border transition ${
+                  lastLyricValidation && !lastLyricValidation.passed
+                    ? "bg-[#F45D48]/15 border-[#F45D48]/50 text-[#F87171]"
+                    : lyricBrief
+                      ? "bg-[#A78BFA]/15 border-[#A78BFA]/50 text-[#A78BFA]"
+                      : "bg-[#171E2A] hover:bg-[#212B3B] text-[#9AA6BA] border-[#2A3446]"
                 }`}
               >
-                BLOCKS
+                {lastLyricValidation && !lastLyricValidation.passed
+                  ? `BLOCKED (${lastLyricValidation.violations.length})`
+                  : lastLyricValidation?.passed
+                    ? "GATE PASS"
+                    : lyricBrief
+                      ? "BRIEF LOCKED"
+                      : "BRIEF & GATE"}
               </button>
+              <div className="flex bg-[#0B0E14] rounded border border-[#232B3A] p-0.5">
+                <button
+                  onClick={() => setLyricsMode("blocks")}
+                  className={`px-2 py-0.5 rounded text-[9px] font-mono-num ${
+                    lyricsMode === "blocks" ? "bg-[#1D2534] text-white" : "text-[#7D889B]"
+                  }`}
+                >
+                  BLOCKS
+                </button>
+                <button
+                  onClick={() => setLyricsMode("raw")}
+                  className={`px-2 py-0.5 rounded text-[9px] font-mono-num ${
+                    lyricsMode === "raw" ? "bg-[#1D2534] text-white" : "text-[#7D889B]"
+                  }`}
+                >
+                  RAW TEXT
+                </button>
+              </div>
               <button
-                onClick={() => setLyricsMode("raw")}
-                className={`px-2 py-0.5 rounded text-[9px] font-mono-num ${
-                  lyricsMode === "raw" ? "bg-[#1D2534] text-white" : "text-[#7D889B]"
-                }`}
+                onClick={() => setExpandedEditor("lyrics")}
+                className="p-1 rounded bg-[#171E2A] hover:bg-[#212B3B] text-[#CBD5E1] border border-[#2A3446]"
+                title="Open Full-Screen Lyrics & Style Editor"
               >
-                RAW TEXT
+                <Maximize2 className="w-3 h-3" />
               </button>
             </div>
           </div>
+
+          <LyricBriefDrawer
+            open={briefDrawerOpen}
+            onClose={() => setBriefDrawerOpen(false)}
+          />
 
           {lyricsMode === "raw" ? (
             <textarea
@@ -675,6 +801,23 @@ export const ComposerDeck: React.FC<ComposerDeckProps> = ({ onSelectTab }) => {
             />
             <span className="font-mono-num text-[10px] text-[#CBD5E1]">STREAM LIVE</span>
           </label>
+
+          <label className="flex flex-col gap-0.5">
+            <span className="hardware-label text-[8px]">VOCAL LANG</span>
+            <select
+              value={vocalLanguage}
+              onChange={(e) => setVocalLanguage(e.target.value)}
+              className="bg-[#0B0E14] border border-[#242C3A] rounded px-1.5 py-1 font-mono-num text-[10px] text-[#2EE6A6] outline-none"
+              title="Optional vocal language hint across 30 supported Flash languages"
+            >
+              <option value="">Auto</option>
+              {VOCAL_LANGUAGES.filter(Boolean).map((lang) => (
+                <option key={lang} value={lang}>
+                  {lang}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
 
         <div className="flex items-center gap-2">
@@ -722,6 +865,69 @@ export const ComposerDeck: React.FC<ComposerDeckProps> = ({ onSelectTab }) => {
           </button>
         </div>
       </div>
+
+      {/* Full-Screen Lyrics & Style Editor Modal */}
+      {expandedEditor && (
+        <div
+          ref={expandedModalRef}
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+        >
+          <div className="w-[92vw] max-w-6xl h-[86vh] hardware-panel rounded-lg p-4 flex flex-col gap-3 border border-[#2E384B]">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-3">
+                <span className="font-display text-sm font-bold text-white">
+                  FULL-SCREEN STYLE & LYRICS EDITOR
+                </span>
+                <span className="font-mono-num text-[10px] text-[#8A96AA]">
+                  {charCount.toLocaleString()} / 4,096 chars · Ctrl+Wheel or buttons to zoom ({editorFontPx}px)
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => setEditorFontPx((p) => Math.max(11, p - 1))}
+                  className="px-2 py-0.5 rounded bg-[#141923] border border-[#242C3A] text-xs text-white"
+                >
+                  A-
+                </button>
+                <button
+                  onClick={() => setEditorFontPx((p) => Math.min(28, p + 1))}
+                  className="px-2 py-0.5 rounded bg-[#141923] border border-[#242C3A] text-xs text-white"
+                >
+                  A+
+                </button>
+                <button
+                  onClick={() => setExpandedEditor(null)}
+                  className="px-3 py-1 rounded bg-[#2EE6A6] text-[#0A0C10] text-xs font-bold"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-12 gap-3 flex-1 min-h-0">
+              <div className="col-span-5 flex flex-col gap-1.5 min-h-0">
+                <span className="hardware-label text-[10px] text-[#2EE6A6]">STYLE DESCRIPTION</span>
+                <textarea
+                  autoFocus={expandedEditor === "caption"}
+                  value={caption}
+                  onChange={(e) => setCaption(e.target.value)}
+                  style={{ fontSize: `${editorFontPx}px` }}
+                  className="flex-1 recessed-screen rounded p-3 leading-relaxed text-[#E6EDF3] outline-none resize-none"
+                />
+              </div>
+              <div className="col-span-7 flex flex-col gap-1.5 min-h-0">
+                <span className="hardware-label text-[10px] text-[#A78BFA]">LYRICS & SECTIONS</span>
+                <textarea
+                  autoFocus={expandedEditor === "lyrics"}
+                  value={lyrics}
+                  onChange={(e) => setLyrics(e.target.value)}
+                  style={{ fontSize: `${editorFontPx}px` }}
+                  className="flex-1 recessed-screen rounded p-3 font-mono-num leading-relaxed text-[#E6EDF3] outline-none resize-none"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 };

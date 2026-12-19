@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Gauge, Play, Square } from "lucide-react";
 import { aceClient } from "../api/aceClient.ts";
+import { formatShortGpuName, useDaemonStore } from "../stores/useDaemonStore.ts";
 
 interface ProfileReport {
   id?: string;
@@ -23,6 +24,7 @@ const REFERENCE_SYSTEMS = [
 ];
 
 export const BenchmarkWorkspace: React.FC = () => {
+  const gpu = useDaemonStore((s) => s.gpu);
   const [latest, setLatest] = useState<ProfileReport | null>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const [history, setHistory] = useState<any[]>([]);
@@ -95,10 +97,10 @@ export const BenchmarkWorkspace: React.FC = () => {
           <Gauge className="w-5 h-5 text-[#2EE6A6]" />
           <div>
             <div className="font-display text-sm font-bold text-white">
-              RX 9070 XT HARDWARE BENCHMARK PROFILER
+              {formatShortGpuName(gpu?.gpuName)} HARDWARE BENCHMARK PROFILER
             </div>
             <div className="text-xs text-[#7D889B]">
-              Measure real TTFA, Real-Time Factor, and Music tok/s on your Windows ROCm + nanovllm stack.
+              Measure real TTFA, Real-Time Factor, and Music tok/s on your local GPU + nanovllm stack.
             </div>
           </div>
         </div>
@@ -136,7 +138,7 @@ export const BenchmarkWorkspace: React.FC = () => {
             ...(localSummary
               ? [
                   {
-                    name: "YOUR RX 9070 XT (Windows ROCm + nanovllm)",
+                    name: `YOUR ${formatShortGpuName(gpu?.gpuName)} (Windows ${gpu?.backend === "cuda" ? "CUDA" : gpu?.backend === "rocm" ? "ROCm" : "GPU"} + nanovllm)`,
                     ttfa: localSummary.mean_ttfa_seconds || 0,
                     rtf: localSummary.mean_rtf || 0,
                     tokPerS: localSummary.mean_music_tok_per_s || 0,

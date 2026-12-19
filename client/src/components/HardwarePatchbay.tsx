@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { ChevronDown, ChevronRight, Cpu, RefreshCw, Zap } from "lucide-react";
 import { useComposerStore } from "../stores/useComposerStore.ts";
-import { useDaemonStore } from "../stores/useDaemonStore.ts";
+import { formatShortGpuName, useDaemonStore } from "../stores/useDaemonStore.ts";
 import { useSessionStore } from "../stores/useSessionStore.ts";
 import type { SamplingConfig } from "../stores/types.ts";
 import { RotaryKnob } from "./controls/RotaryKnob.tsx";
@@ -57,12 +57,18 @@ export const HardwarePatchbay: React.FC = () => {
 
   return (
     <aside className="w-[310px] shrink-0 hardware-panel border-l border-[#222A38] flex flex-col overflow-y-auto p-2.5 gap-2.5">
-      {/* 1. RDNA 4 GPU Patchbay */}
+      {/* 1. Local GPU Patchbay */}
       <div className="recessed-screen rounded-md p-2.5 space-y-2">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5">
             <Cpu className="w-3.5 h-3.5 text-[#2EE6A6]" />
-            <span className="hardware-label text-white">RDNA 4 PATCHBAY</span>
+            <span className="hardware-label text-white">
+              {gpu?.backend === "cuda"
+                ? "CUDA GPU PATCHBAY"
+                : gpu?.backend === "rocm"
+                  ? "ROCm GPU PATCHBAY"
+                  : "GPU PATCHBAY"}
+            </span>
           </div>
           <span
             className={`font-mono-num text-[9px] px-1.5 py-0.5 rounded font-bold ${
@@ -80,11 +86,17 @@ export const HardwarePatchbay: React.FC = () => {
         <div className="grid grid-cols-2 gap-1.5 font-mono-num text-[10px]">
           <div className="bg-[#121722] rounded px-2 py-1 border border-[#1E2636]">
             <div className="text-[9px] text-[#6E788A]">GPU</div>
-            <div className="text-[#E6EDF3] truncate">RX 9070 XT</div>
+            <div className="text-[#E6EDF3] truncate">{formatShortGpuName(gpu?.gpuName)}</div>
           </div>
           <div className="bg-[#121722] rounded px-2 py-1 border border-[#1E2636]">
             <div className="text-[9px] text-[#6E788A]">BACKEND</div>
-            <div className="text-[#2EE6A6] truncate">ROCm · nanovllm</div>
+            <div className="text-[#2EE6A6] truncate">
+              {gpu?.backend === "cuda"
+                ? "CUDA · nanovllm"
+                : gpu?.backend === "rocm"
+                  ? "ROCm · nanovllm"
+                  : "GPU · nanovllm"}
+            </div>
           </div>
         </div>
 
@@ -399,7 +411,7 @@ export const HardwarePatchbay: React.FC = () => {
                   ? "bg-[#2EE6A6]/15 border-[#2EE6A6]/50 text-[#2EE6A6]"
                   : "bg-[#121722] hover:bg-[#1B2334] border-[#263147] text-[#CBD5E1]"
               }`}
-              title="Restarts acemusic engine with optimal 16GB RX 9070 XT Vocal Clarity settings: INT8 LM + Loop x3 (40 layers) + LOW-VRAM + FP16 Decoder"
+              title="Restarts acemusic engine with optimal 16GB GPU Vocal Clarity settings: INT8 LM + Loop x3 (40 layers) + LOW-VRAM + FP16 Decoder"
             >
               <span>
                 {prefs.bits === 8 && loopDepth === 3 && prefs.decoderHalf && prefs.lowVram

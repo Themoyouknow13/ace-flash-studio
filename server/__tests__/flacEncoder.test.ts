@@ -126,13 +126,14 @@ describe("flacEncoder", () => {
     dirs.push(dir);
 
     const wavBuf = makeStereoWav24Buffer(0.25, 48000);
-    const pythonExe = path.resolve(
-      process.cwd(),
-      "engine",
-      ".venv-rocm",
-      "Scripts",
-      "python.exe"
-    );
+    const fsSync = await import("node:fs");
+    const pyCandidates = [
+      path.resolve(process.cwd(), "engine", ".venv-cuda", "Scripts", "python.exe"),
+      path.resolve(process.cwd(), "engine", ".venv-rocm", "Scripts", "python.exe"),
+      path.resolve(process.cwd(), "engine", ".venv", "Scripts", "python.exe"),
+      path.join(os.homedir(), ".local", "share", "acemusic", "tools", ".venv", "Scripts", "python.exe"),
+    ];
+    const pythonExe = pyCandidates.find((p) => fsSync.existsSync(p)) || pyCandidates[1];
     const flacBuf = await encodeWav24BufferToFlac(wavBuf, {
       ffmpegExe: "nonexistent-ffmpeg-binary-xyz",
       pythonExe,

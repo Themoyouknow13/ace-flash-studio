@@ -21,12 +21,14 @@ import {
   downloadBlob,
   encodeMusicXml,
   encodeStandardMidi,
+  encodeTimedEventsMidi,
   exportAbcBlob,
 } from "../music/scoreExporters.ts";
 import { useAudioStore } from "../stores/useAudioStore.ts";
 import { useSessionStore } from "../stores/useSessionStore.ts";
 import { LedMeter } from "./controls/LedMeter.tsx";
 import { RotaryKnob } from "./controls/RotaryKnob.tsx";
+import { ReleaseExportModal } from "./ReleaseExportModal.tsx";
 
 function fmtTime(sec: number): string {
   if (!sec || !Number.isFinite(sec)) return "00:00.00";
@@ -70,16 +72,25 @@ export const TransportBar: React.FC = () => {
     null
   );
   const [masterBouncing, setMasterBouncing] = useState(false);
+  const [releaseModal, setReleaseModal] = useState<"audio" | "video" | null>(null);
 
   useEffect(() => {
     let raf = 0;
+    let prev = { peakL: 0, peakR: 0, lufs: -70 };
     const tick = () => {
       const snap = audioEngine.getTelemetry();
-      setMeters({
-        peakL: snap.peakL,
-        peakR: snap.peakR,
-        lufs: snap.lufs.integrated,
-      });
+      if (
+        Math.abs(snap.peakL - prev.peakL) > 0.002 ||
+        Math.abs(snap.peakR - prev.peakR) > 0.002 ||
+        Math.abs(snap.lufs.integrated - prev.lufs) > 0.05
+      ) {
+        prev = {
+          peakL: snap.peakL,
+          peakR: snap.peakR,
+          lufs: snap.lufs.integrated,
+        };
+        setMeters(prev);
+      }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
@@ -110,8 +121,18 @@ export const TransportBar: React.FC = () => {
       | "abc"
       | "daw"
       | "vibe"
+      | "release_pkg"
+      | "video_karaoke"
   ) => {
     setExportOpen(false);
+    if (kind === "release_pkg") {
+      setReleaseModal("audio");
+      return;
+    }
+    if (kind === "video_karaoke") {
+      setReleaseModal("video");
+      return;
+    }
     if (!activeId && kind !== "mid" && kind !== "xml" && kind !== "abc") return;
 
     if (kind === "flac" || kind === "wav" || kind === "mp3") {
@@ -164,15 +185,30 @@ export const TransportBar: React.FC = () => {
     const abcSource = editedAbc || pipeline.abcText;
     const parsed = abcSource ? parseAbcScore(abcSource, true) : null;
 
+    const offsetMs = useAudioStore.getState().midiSyncOffsetMs || 0;
+    const toB64 = (bytes: Uint8Array) => {
+      let bin = "";
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin);
+    };
+
     if (kind === "daw" && activeId) {
+      const timedRes = await aceClient.getTimedScore(activeId).catch(() => null);
       let midiBase64 = "";
+      let timedMidiBase64 = "";
       let musicXml = "";
       if (parsed) {
-        const midiBytes = encodeStandardMidi(parsed);
-        let bin = "";
-        for (let i = 0; i < midiBytes.length; i++) bin += String.fromCharCode(midiBytes[i]);
-        midiBase64 = btoa(bin);
+        midiBase64 = toB64(encodeStandardMidi(parsed, { offsetMs }));
         musicXml = encodeMusicXml(parsed);
+      }
+      if (timedRes?.timedEvents?.notes?.length) {
+        timedMidiBase64 = toB64(
+          encodeTimedEventsMidi(timedRes.timedEvents, {
+            title: activeDetail?.song.title,
+            fallbackBpm: Number(bpm) || parsed?.headers.bpm || 120,
+            offsetMs,
+          })
+        );
       }
       const res = await aceClient.exportDawPack(activeId, {
         title: activeDetail?.song.title,
@@ -183,6 +219,10 @@ export const TransportBar: React.FC = () => {
         lyrics: activeDetail?.song.lyrics ?? activeDetail?.options.lyrics,
         abc: abcSource,
         midiBase64,
+        timedMidiBase64,
+        midiSyncOffsetMs: offsetMs,
+        generateStemMidi: true,
+        generateTempoMap: true,
         musicXml,
       });
       setExportToast({ label: `Cubase DAW Pack (${res.files.length} files)`, folderPath: res.folderPath });
@@ -214,7 +254,22 @@ export const TransportBar: React.FC = () => {
     }
     if (!parsed) return;
     if (kind === "mid") {
-      const bytes = encodeStandardMidi(parsed);
+      if (activeId) {
+        const timedRes = await aceClient.getTimedScore(activeId).catch(() => null);
+        if (timedRes?.timedEvents?.notes?.length) {
+          const bytes = encodeTimedEventsMidi(timedRes.timedEvents, {
+            title: titleBase,
+            fallbackBpm: Number(bpm) || parsed.headers.bpm || 120,
+            offsetMs,
+          });
+          downloadBlob(
+            new Blob([bytes.buffer as ArrayBuffer], { type: "audio/midi" }),
+            `${titleBase}_timed.mid`
+          );
+          return;
+        }
+      }
+      const bytes = encodeStandardMidi(parsed, { offsetMs });
       downloadBlob(
         new Blob([bytes.buffer as ArrayBuffer], { type: "audio/midi" }),
         `${titleBase}.mid`
@@ -374,6 +429,8 @@ export const TransportBar: React.FC = () => {
               {[
                 { id: "daw" as const, label: "Cubase DAW Pack (Audio+MIDI+Stems)", badge: "DAW" },
                 { id: "vibe" as const, label: "Save to Vibe Pack (LoRA Triplet)", badge: "LORA" },
+                { id: "release_pkg" as const, label: "Tagged Release Audio + Report...", badge: "TAGS" },
+                { id: "video_karaoke" as const, label: "MP4 Visualizer + Karaoke...", badge: "MP4" },
                 { id: "mastered" as const, label: "Mastered 24-bit WAV", badge: "FX" },
                 { id: "mastered_flac" as const, label: "Mastered 24-bit FLAC", badge: "FX" },
                 { id: "flac" as const, label: "Lossless FLAC (-16 LUFS)", badge: "RAW" },
@@ -419,6 +476,12 @@ export const TransportBar: React.FC = () => {
           </div>
         )}
       </div>
+
+      <ReleaseExportModal
+        open={releaseModal !== null}
+        initialTab={releaseModal || "audio"}
+        onClose={() => setReleaseModal(null)}
+      />
     </footer>
   );
 };

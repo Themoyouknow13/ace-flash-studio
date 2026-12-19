@@ -238,13 +238,22 @@ async function drainAllEvents(
   return { events, status, lastSeq };
 }
 
-async function loadFullRecordingToDeck(deck: DeckId, sessionId: string, token?: number) {
-  const eventsRes = await drainAllEvents(sessionId, token);
-  if (!eventsRes) return;
-  let totalFrames = 0;
-  for (const ev of eventsRes.events) {
-    if (ev.event === "audio" && typeof ev.end === "number") {
-      totalFrames = Math.max(totalFrames, ev.end);
+async function loadFullRecordingToDeck(
+  deck: DeckId,
+  sessionId: string,
+  token?: number,
+  preloaded?: { totalFrames: number; status: string }
+) {
+  let totalFrames = preloaded?.totalFrames ?? 0;
+  let status = preloaded?.status ?? "";
+  if (!preloaded) {
+    const eventsRes = await drainAllEvents(sessionId, token);
+    if (!eventsRes) return;
+    status = eventsRes.status;
+    for (const ev of eventsRes.events) {
+      if (ev.event === "audio" && typeof ev.end === "number") {
+        totalFrames = Math.max(totalFrames, ev.end);
+      }
     }
   }
   if (totalFrames <= 0) return;
@@ -252,8 +261,7 @@ async function loadFullRecordingToDeck(deck: DeckId, sessionId: string, token?: 
   const ranges = computeSliceRanges(0, totalFrames);
   const chunks = [];
   const allPeaks: number[] = [];
-  const mix =
-    eventsRes.status === "complete" || eventsRes.status === "stopped" ? "track" : "preview";
+  const mix = status === "complete" || status === "stopped" ? "track" : "preview";
 
   for (const r of ranges) {
     const samples = await aceClient.getPcmSlice(sessionId, r.start, r.end, mix);
@@ -274,7 +282,7 @@ async function loadFullRecordingToDeck(deck: DeckId, sessionId: string, token?: 
   }
 
   audioEngine.replaceRecording(deck, chunks);
-  if (eventsRes.status === "complete" || eventsRes.status === "stopped") {
+  if (status === "complete" || status === "stopped") {
     audioEngine.markEnded(deck);
   }
   if (deck === "A") {
@@ -523,7 +531,10 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
 
       if (!isRunning) {
         if (applied.audioEnd > 0) {
-          await loadFullRecordingToDeck("A", id, myToken);
+          await loadFullRecordingToDeck("A", id, myToken, {
+            totalFrames: applied.audioEnd,
+            status: evRes.status,
+          });
           if (autoPlay && myToken === activeRunGenerationToken) {
             await audioEngine.setPlaying(true);
           }

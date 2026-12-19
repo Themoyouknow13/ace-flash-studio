@@ -6,6 +6,7 @@ export interface GpuSnapshot {
   ts: number;
   gpuName: string;
   arch: string;
+  backend?: "cuda" | "rocm" | "cpu" | "unknown";
   vramUsedBytes: number;
   vramTotalBytes: number;
   gpuUtilPct: number;

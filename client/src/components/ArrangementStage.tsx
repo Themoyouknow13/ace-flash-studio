@@ -27,9 +27,14 @@ import {
 } from "../audio/offlineBounce.ts";
 import { stemMixer, type StemChannelState } from "../audio/stemMixer.ts";
 import { parseAbcScore } from "../music/abcModel.ts";
-import { downloadBlob, encodeMusicXml, encodeStandardMidi } from "../music/scoreExporters.ts";
+import {
+  downloadBlob,
+  encodeMusicXml,
+  encodeStandardMidi,
+  encodeTimedEventsMidi,
+} from "../music/scoreExporters.ts";
 import { useAudioStore } from "../stores/useAudioStore.ts";
-import { useDaemonStore } from "../stores/useDaemonStore.ts";
+import { formatShortGpuName, useDaemonStore } from "../stores/useDaemonStore.ts";
 import { useSessionStore } from "../stores/useSessionStore.ts";
 import type {
   DereverbMode,
@@ -39,6 +44,9 @@ import type {
   VocalRescueState,
   VoiceRefInfo,
 } from "../stores/types.ts";
+import { ExactReplayPanel } from "./ExactReplayPanel.tsx";
+import { MatcheringCard } from "./MatcheringCard.tsx";
+import { SoundAnalysisPanel } from "./SoundAnalysisPanel.tsx";
 import { RotaryKnob } from "./controls/RotaryKnob.tsx";
 
 const ANALYZER_FREQS = new Float32Array(64).map(
@@ -76,6 +84,7 @@ export const ArrangementStage: React.FC = () => {
   const editedAbc = useSessionStore((s) => s.editedAbc);
 
   const health = useDaemonStore((s) => s.health);
+  const gpu = useDaemonStore((s) => s.gpu);
   const stemProgress = useDaemonStore((s) => s.stemProgress);
   const vocalRescueProgress = useDaemonStore((s) => s.vocalRescueProgress);
   const taskLogs = useDaemonStore((s) => s.taskLogs);
@@ -95,6 +104,7 @@ export const ArrangementStage: React.FC = () => {
   const saveCustomPreset = useAudioStore((s) => s.saveCustomPreset);
 
   const waveCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const waveWrapRef = useRef<HTMLDivElement | null>(null);
   const scopeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fftCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const vectorCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -157,6 +167,14 @@ export const ArrangementStage: React.FC = () => {
     truePeakDb: -70,
     correlation: 1,
   });
+  const prevHudRef = useRef({
+    compGrDb: 0,
+    momentary: -70,
+    shortTerm: -70,
+    integrated: -70,
+    truePeakDb: -70,
+    correlation: 1,
+  });
 
   const bpm = pipeline.plan?.bpm || activeDetail?.options.bpm || 100;
   const beatsPerBar = Number(pipeline.plan?.timesignature || activeDetail?.options.timesignature || 4) || 4;
@@ -175,13 +193,16 @@ export const ArrangementStage: React.FC = () => {
   // Waveform / Timeline Canvas Render
   useEffect(() => {
     const canvas = waveCanvasRef.current;
-    if (!canvas) return;
+    const host = waveWrapRef.current || canvas?.parentElement;
+    if (!canvas || !host) return;
 
     const draw = () => {
-      const rect = canvas.getBoundingClientRect();
+      const cw = host.clientWidth;
+      const ch = host.clientHeight;
+      if (cw <= 0 || ch <= 0) return;
       const dpr = window.devicePixelRatio || 1;
-      const w = Math.max(100, Math.floor(rect.width * dpr));
-      const h = Math.max(80, Math.floor(rect.height * dpr));
+      const w = Math.min(8192, Math.max(100, Math.round(cw * dpr)));
+      const h = Math.min(1024, Math.max(80, Math.round(ch * dpr)));
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
@@ -334,7 +355,7 @@ export const ArrangementStage: React.FC = () => {
 
     draw();
     const ro = new ResizeObserver(draw);
-    ro.observe(canvas);
+    ro.observe(host);
     return () => ro.disconnect();
   }, [
     peaksA,
@@ -363,19 +384,31 @@ export const ArrangementStage: React.FC = () => {
       const snap: AudioMeterSnapshot = audioEngine.getTelemetry();
       tickCount++;
       if (tickCount % 4 === 0) {
-        setTelemetryHud({
-          compGrDb: snap.compReductionDb,
-          ...snap.lufs,
-        });
+        const p = prevHudRef.current;
+        if (
+          Math.abs(snap.compReductionDb - p.compGrDb) >= 0.05 ||
+          Math.abs(snap.lufs.momentary - p.momentary) >= 0.05 ||
+          Math.abs(snap.lufs.shortTerm - p.shortTerm) >= 0.05 ||
+          Math.abs(snap.lufs.integrated - p.integrated) >= 0.05 ||
+          Math.abs(snap.lufs.truePeakDb - p.truePeakDb) >= 0.05 ||
+          Math.abs(snap.lufs.correlation - p.correlation) >= 0.05
+        ) {
+          const nextHud = {
+            compGrDb: snap.compReductionDb,
+            ...snap.lufs,
+          };
+          prevHudRef.current = nextHud;
+          setTelemetryHud(nextHud);
+        }
       }
 
       // 1. Trigger-locked Oscilloscope
       const sc = scopeCanvasRef.current;
-      if (sc) {
-        const rect = sc.getBoundingClientRect();
+      const scHost = sc?.parentElement;
+      if (sc && scHost && scHost.clientWidth > 0 && scHost.clientHeight > 0) {
         const dpr = window.devicePixelRatio || 1;
-        const w = Math.max(60, Math.floor(rect.width * dpr));
-        const h = Math.max(40, Math.floor(rect.height * dpr));
+        const w = Math.min(4096, Math.max(60, Math.round(scHost.clientWidth * dpr)));
+        const h = Math.min(2048, Math.max(40, Math.round(scHost.clientHeight * dpr)));
         if (sc.width !== w || sc.height !== h) {
           sc.width = w;
           sc.height = h;
@@ -414,11 +447,11 @@ export const ArrangementStage: React.FC = () => {
 
       // 2. Segmented LED FFT (32 bands in dual, 64 in pro)
       const fc = fftCanvasRef.current;
-      if (fc) {
-        const rect = fc.getBoundingClientRect();
+      const fcHost = fc?.parentElement;
+      if (fc && fcHost && fcHost.clientWidth > 0 && fcHost.clientHeight > 0) {
         const dpr = window.devicePixelRatio || 1;
-        const w = Math.max(60, Math.floor(rect.width * dpr));
-        const h = Math.max(40, Math.floor(rect.height * dpr));
+        const w = Math.min(4096, Math.max(60, Math.round(fcHost.clientWidth * dpr)));
+        const h = Math.min(2048, Math.max(40, Math.round(fcHost.clientHeight * dpr)));
         if (fc.width !== w || fc.height !== h) {
           fc.width = w;
           fc.height = h;
@@ -464,11 +497,11 @@ export const ArrangementStage: React.FC = () => {
 
       // 3. Lissajous Stereo Vectorscope (Pro Mode)
       const vc = vectorCanvasRef.current;
-      if (vc && analyzerMode === "pro") {
-        const rect = vc.getBoundingClientRect();
+      const vcHost = vc?.parentElement;
+      if (vc && vcHost && analyzerMode === "pro" && vcHost.clientWidth > 0 && vcHost.clientHeight > 0) {
         const dpr = window.devicePixelRatio || 1;
-        const w = Math.max(40, Math.floor(rect.width * dpr));
-        const h = Math.max(40, Math.floor(rect.height * dpr));
+        const w = Math.min(4096, Math.max(40, Math.round(vcHost.clientWidth * dpr)));
+        const h = Math.min(2048, Math.max(40, Math.round(vcHost.clientHeight * dpr)));
         if (vc.width !== w || vc.height !== h) {
           vc.width = w;
           vc.height = h;
@@ -511,13 +544,16 @@ export const ArrangementStage: React.FC = () => {
   // Mastering EQ Frequency Curve Overlay
   useEffect(() => {
     const canvas = eqCurveCanvasRef.current;
-    if (!canvas || analyzerMode !== "mastering") return;
-    const rect = canvas.getBoundingClientRect();
+    const host = canvas?.parentElement;
+    if (!canvas || !host || analyzerMode !== "mastering") return;
+    if (host.clientWidth <= 0 || host.clientHeight <= 0) return;
     const dpr = window.devicePixelRatio || 1;
-    const w = Math.max(80, Math.floor(rect.width * dpr));
-    const h = Math.max(50, Math.floor(rect.height * dpr));
-    canvas.width = w;
-    canvas.height = h;
+    const w = Math.min(4096, Math.max(80, Math.round(host.clientWidth * dpr)));
+    const h = Math.min(1024, Math.max(50, Math.round(host.clientHeight * dpr)));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
@@ -821,14 +857,28 @@ export const ArrangementStage: React.FC = () => {
     try {
       const abcSource = editedAbc || pipeline.abcText || "";
       const parsed = abcSource ? parseAbcScore(abcSource, true) : null;
+      const offsetMs = useAudioStore.getState().midiSyncOffsetMs || 0;
+      const timedRes = await aceClient.getTimedScore(activeId).catch(() => null);
+      const toB64 = (bytes: Uint8Array) => {
+        let bin = "";
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        return btoa(bin);
+      };
       let midiBase64 = "";
+      let timedMidiBase64 = "";
       let musicXml = "";
       if (parsed) {
-        const midiBytes = encodeStandardMidi(parsed);
-        let bin = "";
-        for (let i = 0; i < midiBytes.length; i++) bin += String.fromCharCode(midiBytes[i]);
-        midiBase64 = btoa(bin);
+        midiBase64 = toB64(encodeStandardMidi(parsed, { offsetMs }));
         musicXml = encodeMusicXml(parsed);
+      }
+      if (timedRes?.timedEvents?.notes?.length) {
+        timedMidiBase64 = toB64(
+          encodeTimedEventsMidi(timedRes.timedEvents, {
+            title: activeDetail?.song.title,
+            fallbackBpm: Number(bpm) || parsed?.headers.bpm || 120,
+            offsetMs,
+          })
+        );
       }
       const res = await aceClient.exportDawPack(activeId, {
         title: activeDetail?.song.title,
@@ -839,6 +889,10 @@ export const ArrangementStage: React.FC = () => {
         lyrics: activeDetail?.song.lyrics ?? activeDetail?.options.lyrics,
         abc: abcSource,
         midiBase64,
+        timedMidiBase64,
+        midiSyncOffsetMs: offsetMs,
+        generateStemMidi: true,
+        generateTempoMap: true,
         musicXml,
         splitIfMissing: false,
         stemModel,
@@ -932,12 +986,14 @@ export const ArrangementStage: React.FC = () => {
         </div>
 
         {/* Analyzer / Mastering Switcher */}
-        <div className="flex items-center bg-[#0B0E14] p-0.5 rounded border border-[#232B3A]">
+        <div className="flex items-center flex-wrap bg-[#0B0E14] p-0.5 rounded border border-[#232B3A]">
           {(
             [
               { id: "dual", label: "DUAL" },
               { id: "pro", label: "PRO METERS" },
               { id: "mastering", label: "MASTERING RACK" },
+              { id: "analysis", label: "ANALYSE / COMPARE" },
+              { id: "replay", label: "EXACT REPLAY" },
               { id: "stems", label: "STEMS" },
               {
                 id: "rescue",
@@ -1021,12 +1077,15 @@ export const ArrangementStage: React.FC = () => {
       </div>
 
       {/* Main Interactive Waveform Canvas */}
-      <div className="relative h-24 recessed-screen rounded-md overflow-hidden shrink-0">
+      <div
+        ref={waveWrapRef}
+        className="relative h-24 recessed-screen rounded-md overflow-hidden shrink-0"
+      >
         <canvas
           ref={waveCanvasRef}
           onClick={handleWaveformClick}
           onContextMenu={handleWaveformContextMenu}
-          className="w-full h-full cursor-crosshair block"
+          className="absolute inset-0 w-full h-full cursor-crosshair block"
           title="Click to seek · Shift+Click or Right-Click any bar to Fork Retake"
         />
 
@@ -1134,7 +1193,9 @@ export const ArrangementStage: React.FC = () => {
                 {telemetryHud.integrated > -65 ? `${telemetryHud.integrated.toFixed(1)} LUFS` : "IDLE"}
               </span>
             </div>
-            <canvas ref={scopeCanvasRef} className="w-full flex-1 min-h-0 block" />
+            <div className="relative flex-1 min-h-0 min-w-0 w-full overflow-hidden">
+              <canvas ref={scopeCanvasRef} className="absolute inset-0 w-full h-full block" />
+            </div>
           </div>
 
           <div className="col-span-6 h-full min-h-0 overflow-hidden recessed-screen rounded-md p-1.5 flex flex-col">
@@ -1144,7 +1205,9 @@ export const ArrangementStage: React.FC = () => {
                 TP {telemetryHud.truePeakDb > -65 ? `${telemetryHud.truePeakDb.toFixed(1)} dB` : "--"}
               </span>
             </div>
-            <canvas ref={fftCanvasRef} className="w-full flex-1 min-h-0 block" />
+            <div className="relative flex-1 min-h-0 min-w-0 w-full overflow-hidden">
+              <canvas ref={fftCanvasRef} className="absolute inset-0 w-full h-full block" />
+            </div>
           </div>
         </div>
       )}
@@ -1153,15 +1216,21 @@ export const ArrangementStage: React.FC = () => {
         <div className="grid grid-cols-12 gap-2.5 h-[108px] min-h-0 overflow-hidden shrink-0">
           <div className="col-span-4 h-full min-h-0 overflow-hidden recessed-screen rounded-md p-1.5 flex flex-col">
             <span className="hardware-label text-[9px] text-[#2EE6A6] mb-1 shrink-0">OSCILLOSCOPE</span>
-            <canvas ref={scopeCanvasRef} className="w-full flex-1 min-h-0 block" />
+            <div className="relative flex-1 min-h-0 min-w-0 w-full overflow-hidden">
+              <canvas ref={scopeCanvasRef} className="absolute inset-0 w-full h-full block" />
+            </div>
           </div>
           <div className="col-span-4 h-full min-h-0 overflow-hidden recessed-screen rounded-md p-1.5 flex flex-col">
             <span className="hardware-label text-[9px] text-[#F59E0B] mb-1 shrink-0">FFT · 64 BANDS</span>
-            <canvas ref={fftCanvasRef} className="w-full flex-1 min-h-0 block" />
+            <div className="relative flex-1 min-h-0 min-w-0 w-full overflow-hidden">
+              <canvas ref={fftCanvasRef} className="absolute inset-0 w-full h-full block" />
+            </div>
           </div>
           <div className="col-span-2 h-full min-h-0 overflow-hidden recessed-screen rounded-md p-1.5 flex flex-col">
             <span className="hardware-label text-[9px] text-[#A78BFA] mb-1 shrink-0">VECTORSCOPE</span>
-            <canvas ref={vectorCanvasRef} className="w-full flex-1 min-h-0 block" />
+            <div className="relative flex-1 min-h-0 min-w-0 w-full overflow-hidden">
+              <canvas ref={vectorCanvasRef} className="absolute inset-0 w-full h-full block" />
+            </div>
           </div>
           <div className="col-span-2 h-full min-h-0 overflow-hidden recessed-screen rounded-md p-2 flex flex-col justify-between font-mono-num text-[10px]">
             <div className="flex justify-between">
@@ -1301,7 +1370,9 @@ export const ArrangementStage: React.FC = () => {
 
           <div className="grid grid-cols-12 gap-2 items-center">
             <div className="col-span-3 h-16 bg-[#080A0E] border border-[#1E2534] rounded p-1">
-              <canvas ref={eqCurveCanvasRef} className="w-full h-full block" />
+              <div className="relative w-full h-full overflow-hidden">
+                <canvas ref={eqCurveCanvasRef} className="absolute inset-0 w-full h-full block" />
+              </div>
             </div>
             <div className="col-span-9 flex items-center justify-around gap-1">
               <RotaryKnob
@@ -1435,8 +1506,13 @@ export const ArrangementStage: React.FC = () => {
               />
             </div>
           </div>
+          <MatcheringCard />
         </div>
       )}
+
+      {analyzerMode === "analysis" && <SoundAnalysisPanel />}
+
+      {analyzerMode === "replay" && <ExactReplayPanel />}
 
       {analyzerMode === "stems" && (
         <div className="recessed-screen rounded-md p-2.5 flex flex-col gap-2">
@@ -1638,7 +1714,7 @@ export const ArrangementStage: React.FC = () => {
                 title="Compute device for neural restoration"
               >
                 <option value="auto">Device: Auto (GPU if idle)</option>
-                <option value="cuda">GPU · RX 9070 XT</option>
+                <option value="cuda">GPU · {formatShortGpuName(gpu?.gpuName)}</option>
                 <option value="cpu">CPU Safe Mode</option>
               </select>
 
@@ -1656,7 +1732,7 @@ export const ArrangementStage: React.FC = () => {
           {!health?.installed.vocalRescueReady ? (
             <div className="flex items-center justify-between gap-3 p-2.5 rounded bg-[#111622] border border-[#242D3F]">
               <div className="text-[11px] text-[#CBD5E1]">
-                Install the isolated ROCm Vocal Rescue runtime (BS-RoFormer, MelBand De-Reverb, Apollo GAN, and Seed-VC BigVGAN v2) — keeps your running music generator untouched.
+                Install the isolated GPU Vocal Rescue runtime (BS-RoFormer, MelBand De-Reverb, Apollo GAN, and Seed-VC BigVGAN v2) — keeps your running music generator untouched.
               </div>
               <button
                 onClick={() => void triggerInstallVocalRescue()}

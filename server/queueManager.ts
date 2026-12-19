@@ -2,6 +2,19 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { enforcePreRenderLyricGate } from "./lyrics/renderGate.js";
+import type { LyricBrief, PreRenderGateResult, SemanticAuditor } from "./lyrics/types.js";
+
+export class LyricValidationError extends Error {
+  status = 422;
+  lyricValidation: PreRenderGateResult;
+
+  constructor(gate: PreRenderGateResult) {
+    super(gate.summary);
+    this.name = "LyricValidationError";
+    this.lyricValidation = gate;
+  }
+}
 
 export type QueueJobStatus = "queued" | "running" | "complete" | "failed" | "cancelled";
 
@@ -9,6 +22,7 @@ export interface QueueJobSpec {
   title: string;
   caption: string;
   lyrics: string;
+  lyricBrief?: LyricBrief;
   bpm?: number | null;
   keyscale?: string | null;
   timesignature?: string | null;
@@ -52,12 +66,18 @@ export class QueueManager extends EventEmitter {
   private exportDir: string;
   private jobs: QueueJob[] = [];
   private processing = false;
+  private getSemanticAuditor?: () => SemanticAuditor | undefined;
 
-  constructor(dataDir: string, daemonUrl: string) {
+  constructor(
+    dataDir: string,
+    daemonUrl: string,
+    getSemanticAuditor?: () => SemanticAuditor | undefined
+  ) {
     super();
     this.filePath = path.join(dataDir, "queue.json");
     this.daemonUrl = daemonUrl;
     this.exportDir = path.join(os.homedir(), "Music", "ACE Flash Studio");
+    this.getSemanticAuditor = getSemanticAuditor;
   }
 
   async init(): Promise<void> {
@@ -92,6 +112,16 @@ export class QueueManager extends EventEmitter {
   }
 
   async enqueue(spec: QueueJobSpec, count = 1): Promise<QueueJob[]> {
+    const gate = await enforcePreRenderLyricGate({
+      caption: spec.caption,
+      lyrics: spec.lyrics ?? "",
+      lyricBrief: spec.lyricBrief,
+      semanticAuditor: this.getSemanticAuditor?.(),
+    });
+    if (!gate.passed) {
+      throw new LyricValidationError(gate);
+    }
+
     const safeCount = Math.max(1, Math.min(8, Math.round(count || 1)));
     const created: QueueJob[] = [];
     const baseTitle = spec.title?.trim() || spec.caption.trim().slice(0, 40) || "Queued Take";
@@ -203,6 +233,16 @@ export class QueueManager extends EventEmitter {
   }
 
   private async runSingleJob(job: QueueJob): Promise<void> {
+    const gate = await enforcePreRenderLyricGate({
+      caption: job.caption,
+      lyrics: job.lyrics ?? "",
+      lyricBrief: job.lyricBrief,
+      semanticAuditor: this.getSemanticAuditor?.(),
+    });
+    if (!gate.passed) {
+      throw new LyricValidationError(gate);
+    }
+
     await this.waitForDaemonIdle(job);
     if ((job.status as QueueJobStatus) === "cancelled") return;
 

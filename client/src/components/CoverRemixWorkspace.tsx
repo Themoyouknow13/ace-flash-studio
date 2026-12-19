@@ -5,6 +5,8 @@ import { parseAbcHeaders, scaleAbcTempo, stripAbcChords, transposeAbc } from "..
 import { useComposerStore, type QualityPreset } from "../stores/useComposerStore.ts";
 import { useDaemonStore } from "../stores/useDaemonStore.ts";
 import { useSessionStore } from "../stores/useSessionStore.ts";
+import type { TimedTranscriptionEvents } from "../stores/types.ts";
+import { AceStepPanel } from "./AceStepPanel.tsx";
 import type { StudioTab } from "./TopBar.tsx";
 
 interface CoverRemixWorkspaceProps {
@@ -45,6 +47,8 @@ export const CoverRemixWorkspace: React.FC<CoverRemixWorkspaceProps> = ({ onSele
   );
   const [uploading, setUploading] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
+  const [timedEvents, setTimedEvents] = useState<TimedTranscriptionEvents | null>(null);
+  const [coverEngine, setCoverEngine] = useState<"flash" | "acestep15">("flash");
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -80,6 +84,7 @@ export const CoverRemixWorkspace: React.FC<CoverRemixWorkspaceProps> = ({ onSele
         endSec: endSec.trim() ? Number(endSec) : null,
       });
       setTranscribedAbc(res.abc);
+      setTimedEvents(res.timedEvents ?? null);
       setSourceDuration(res.seconds);
       const hdr = parseAbcHeaders(res.abc);
       setBaseBpm(hdr.bpm);
@@ -157,6 +162,24 @@ export const CoverRemixWorkspace: React.FC<CoverRemixWorkspaceProps> = ({ onSele
         </div>
 
         <div className="flex items-center gap-2">
+          <div className="flex bg-[#0B0E14] rounded border border-[#232B3A] p-0.5 font-mono-num text-[10px]">
+            <button
+              onClick={() => setCoverEngine("flash")}
+              className={`px-2.5 py-1 rounded ${
+                coverEngine === "flash" ? "bg-[#1D2534] text-[#2EE6A6]" : "text-[#7D889B]"
+              }`}
+            >
+              ACE Flash (SheetSage2)
+            </button>
+            <button
+              onClick={() => setCoverEngine("acestep15")}
+              className={`px-2.5 py-1 rounded ${
+                coverEngine === "acestep15" ? "bg-[#1D2534] text-[#A78BFA]" : "text-[#7D889B]"
+              }`}
+            >
+              ACE-Step 1.5 (Repaint/Extract)
+            </button>
+          </div>
           {sheetsageStatus?.ready ? (
             <div className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#2EE6A6]/15 border border-[#2EE6A6]/40 text-[#2EE6A6] text-xs font-mono-num">
               <CheckCircle2 className="w-4 h-4" />
@@ -189,6 +212,9 @@ export const CoverRemixWorkspace: React.FC<CoverRemixWorkspaceProps> = ({ onSele
         </div>
       )}
 
+      {coverEngine === "acestep15" ? (
+        <AceStepPanel />
+      ) : (
       <div className="grid grid-cols-12 gap-3 flex-1 min-h-0">
         <div className="col-span-5 hardware-panel rounded-lg p-3 flex flex-col gap-3">
           <span className="hardware-label text-[#2EE6A6]">1. SOURCE AUDIO TRACK</span>
@@ -340,7 +366,14 @@ export const CoverRemixWorkspace: React.FC<CoverRemixWorkspaceProps> = ({ onSele
           )}
 
           <div className="flex-1 flex flex-col min-h-[140px]">
-            <span className="hardware-label text-[9px] mb-1">TRANSCRIBED ABC SCORE</span>
+            <div className="flex items-center justify-between mb-1">
+              <span className="hardware-label text-[9px]">TRANSCRIBED ABC SCORE</span>
+              {timedEvents && (
+                <span className="font-mono-num text-[9px] text-[#2EE6A6]">
+                  Timed: {timedEvents.notes.length} notes · {timedEvents.chords.length} chords · {timedEvents.beats.length} beats
+                </span>
+              )}
+            </div>
             <textarea
               value={transcribedAbc}
               onChange={(e) => setTranscribedAbc(e.target.value)}
@@ -443,6 +476,7 @@ export const CoverRemixWorkspace: React.FC<CoverRemixWorkspaceProps> = ({ onSele
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 };

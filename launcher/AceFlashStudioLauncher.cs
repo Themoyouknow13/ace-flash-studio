@@ -61,7 +61,7 @@ namespace AceFlashStudioLauncher
             this.Controls.Add(titleLabel);
 
             Label subLabel = new Label();
-            subLabel.Text = "AMD Radeon RX 9070 XT \u00B7 ROCm DAW";
+            subLabel.Text = "Local AI Music DAW \u00B7 ACE Music V1 Flash";
             subLabel.ForeColor = Color.FromArgb(46, 230, 166);
             subLabel.BackColor = Color.Transparent;
             subLabel.Font = new Font("Segoe UI", 9.0f, FontStyle.Regular);
@@ -173,6 +173,7 @@ namespace AceFlashStudioLauncher
         private Process _browserProc;
         private DateTime _browserStartUtc;
         private bool _ownsBridge;
+        private bool _recoveringBridge;
         private bool _shuttingDown;
         private EventWaitHandle _shuttingDownEvent;
         private EventWaitHandle _reopenEvent;
@@ -302,7 +303,7 @@ namespace AceFlashStudioLauncher
 
                 if (_splash != null)
                 {
-                    _splash.SetStatus("Starting RX 9070 XT ROCm engine...");
+                    _splash.SetStatus("Starting local GPU engine...");
                 }
                 EnsureDaemonStarted();
 
@@ -400,7 +401,7 @@ namespace AceFlashStudioLauncher
 
             ContextMenuStrip menu = new ContextMenuStrip();
             ToolStripMenuItem openItem = new ToolStripMenuItem("Open Studio Window");
-            openItem.Click += new EventHandler(delegate { LaunchStudioWindow(); });
+            openItem.Click += new EventHandler(delegate { EnsureBridgeAndLaunchWindow(); });
             menu.Items.Add(openItem);
 
             ToolStripMenuItem logItem = new ToolStripMenuItem("View Launcher Log");
@@ -409,7 +410,7 @@ namespace AceFlashStudioLauncher
 
             menu.Items.Add(new ToolStripSeparator());
 
-            ToolStripMenuItem quitItem = new ToolStripMenuItem("Quit && Free RX 9070 XT VRAM");
+            ToolStripMenuItem quitItem = new ToolStripMenuItem("Quit && Free GPU VRAM");
             quitItem.Click += new EventHandler(delegate { ShutdownAndExit(); });
             menu.Items.Add(quitItem);
 
@@ -418,10 +419,101 @@ namespace AceFlashStudioLauncher
             {
                 _trayIcon.Icon = _appIcon;
             }
-            _trayIcon.Text = "ACE Flash Studio (RX 9070 XT)";
+            _trayIcon.Text = "ACE Flash Studio";
             _trayIcon.ContextMenuStrip = menu;
-            _trayIcon.DoubleClick += new EventHandler(delegate { LaunchStudioWindow(); });
+            _trayIcon.DoubleClick += new EventHandler(delegate { EnsureBridgeAndLaunchWindow(); });
             _trayIcon.Visible = true;
+        }
+
+        private void EnsureBridgeAndLaunchWindow()
+        {
+            if (_shuttingDown || _recoveringBridge)
+            {
+                return;
+            }
+            _recoveringBridge = true;
+            _consecutiveBridgeDownTicks = 0;
+            _zeroClientsSinceUtc = null;
+
+            Thread worker = new Thread(new ThreadStart(EnsureBridgeWorker));
+            worker.IsBackground = true;
+            worker.Start();
+        }
+
+        private void EnsureBridgeWorker()
+        {
+            try
+            {
+                if (!Program.IsBridgeHealthy())
+                {
+                    AppendLog("[launcher] Studio Bridge offline on reopen; starting Studio Bridge on :4180...");
+                    RunOnUi(new Action(delegate
+                    {
+                        if (!_shuttingDown && _splash == null)
+                        {
+                            _splash = new SplashForm(_appIcon);
+                            _splash.SetStatus("Restarting Studio Bridge on :4180...");
+                            _splash.Show();
+                        }
+                    }));
+
+                    if (_bridgeProc != null)
+                    {
+                        try
+                        {
+                            _bridgeProc.Dispose();
+                        }
+                        catch
+                        {
+                        }
+                        _bridgeProc = null;
+                    }
+
+                    _bridgeProc = Program.StartBridgeProcess(_paths, new DataReceivedEventHandler(OnBridgeOutput), new DataReceivedEventHandler(OnBridgeError));
+                    _ownsBridge = true;
+
+                    bool healthy = Program.WaitForBridgeHealthy(_bridgeProc, 20000);
+                    if (!healthy)
+                    {
+                        throw new InvalidOperationException(
+                            string.Format("Studio Bridge did not respond on {0}/studio-api/health within 20s. See log: {1}", BaseUrl, _paths.LogPath));
+                    }
+
+                    RunOnUi(new Action(delegate
+                    {
+                        if (_splash != null)
+                        {
+                            _splash.SetStatus("Starting local GPU engine...");
+                        }
+                    }));
+                    EnsureDaemonStarted();
+                }
+
+                RunOnUi(new Action(delegate
+                {
+                    _recoveringBridge = false;
+                    CloseSplash();
+                    if (!_shuttingDown)
+                    {
+                        _consecutiveBridgeDownTicks = 0;
+                        LaunchStudioWindow();
+                    }
+                }));
+            }
+            catch (Exception ex)
+            {
+                AppendLog("[launcher] ERROR restarting bridge on reopen: " + ex.ToString());
+                RunOnUi(new Action(delegate
+                {
+                    _recoveringBridge = false;
+                    CloseSplash();
+                    MessageBox.Show(
+                        "Failed to start ACE Flash Studio:\n\n" + ex.Message,
+                        "ACE Flash Studio",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
+                }));
+            }
         }
 
         private void LaunchStudioWindow()
@@ -470,8 +562,13 @@ namespace AceFlashStudioLauncher
             {
                 if (_reopenEvent != null && _reopenEvent.WaitOne(0))
                 {
-                    AppendLog("[launcher] Reopen requested by second launch; opening Studio window.");
-                    LaunchStudioWindow();
+                    AppendLog("[launcher] Reopen requested by second launch; ensuring Studio Bridge and opening window.");
+                    EnsureBridgeAndLaunchWindow();
+                    return;
+                }
+
+                if (_recoveringBridge)
+                {
                     return;
                 }
 
@@ -499,9 +596,9 @@ namespace AceFlashStudioLauncher
                 else
                 {
                     _consecutiveBridgeDownTicks++;
-                    if (_ownsBridge && _consecutiveBridgeDownTicks >= 10)
+                    if (_consecutiveBridgeDownTicks >= 10)
                     {
-                        AppendLog("[launcher] Bridge unresponsive for 10s; shutting down.");
+                        AppendLog("[launcher] Bridge unresponsive for 10s; shutting down launcher.");
                         ShutdownAndExit();
                         return;
                     }
@@ -518,12 +615,12 @@ namespace AceFlashStudioLauncher
                         _trayIcon.ShowBalloonTip(
                             3000,
                             "ACE Flash Studio",
-                            "Running in system tray while Studio window remains open. Right-click to quit & free RX 9070 XT VRAM.",
+                            "Running in system tray while Studio window remains open. Right-click to quit & free GPU VRAM.",
                             ToolTipIcon.Info);
                     }
                 }
 
-                if (_ownsBridge && _browserProc == null)
+                if (_browserProc == null)
                 {
                     if (wsClients > 0)
                     {
@@ -537,7 +634,9 @@ namespace AceFlashStudioLauncher
                         }
                         if ((DateTime.UtcNow - _zeroClientsSinceUtc.Value).TotalSeconds >= 6.0)
                         {
-                            AppendLog("[launcher] No Studio windows connected for 6s; shutting down bridge & daemon.");
+                            AppendLog(_ownsBridge
+                                ? "[launcher] No Studio windows connected for 6s; shutting down bridge & daemon."
+                                : "[launcher] No Studio windows connected for 6s; exiting attached tray launcher.");
                             ShutdownAndExit();
                         }
                     }
@@ -861,7 +960,21 @@ namespace AceFlashStudioLauncher
             p.TsxCli = Path.Combine(repoRoot, "node_modules", "tsx", "dist", "cli.mjs");
             p.ServerEntry = Path.Combine(repoRoot, "server", "index.ts");
             p.DistIndex = Path.Combine(repoRoot, "dist", "client", "index.html");
+            string[] pyCandidates = new string[]
+            {
+                Path.Combine(repoRoot, "engine", ".venv-cuda", "Scripts", "python.exe"),
+                Path.Combine(repoRoot, "engine", ".venv-rocm", "Scripts", "python.exe"),
+                Path.Combine(repoRoot, "engine", ".venv", "Scripts", "python.exe")
+            };
             p.VenvPython = Path.Combine(repoRoot, "engine", ".venv-rocm", "Scripts", "python.exe");
+            foreach (string py in pyCandidates)
+            {
+                if (File.Exists(py))
+                {
+                    p.VenvPython = py;
+                    break;
+                }
+            }
             p.BrowserExe = FindBrowserExecutable();
             p.StudioDataDir = Path.Combine(repoRoot, "studio-data");
             p.LogPath = Path.Combine(p.StudioDataDir, "launcher.log");
@@ -891,6 +1004,7 @@ namespace AceFlashStudioLauncher
             string[] fallbacks = new string[]
             {
                 Path.Combine(localAppData, @"hermes\node\node.exe"),
+                Path.Combine(localAppData, @"Programs\nodejs\node.exe"),
                 @"C:\Program Files\nodejs\node.exe",
                 @"C:\Program Files (x86)\nodejs\node.exe"
             };
@@ -1032,8 +1146,12 @@ namespace AceFlashStudioLauncher
             psi.StandardErrorEncoding = Encoding.UTF8;
 
             psi.EnvironmentVariables["STUDIO_PORT"] = "4180";
-            psi.EnvironmentVariables["TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL"] = "1";
-            psi.EnvironmentVariables["MIOPEN_FIND_MODE"] = "FAST";
+            if (!string.IsNullOrEmpty(paths.VenvPython) &&
+                paths.VenvPython.IndexOf("rocm", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                psi.EnvironmentVariables["TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL"] = "1";
+                psi.EnvironmentVariables["MIOPEN_FIND_MODE"] = "FAST";
+            }
             psi.EnvironmentVariables["ACEMUSIC_PYTHON"] = paths.VenvPython;
 
             Process proc = new Process();
@@ -1078,7 +1196,7 @@ namespace AceFlashStudioLauncher
             try
             {
                 string body;
-                int code = HttpRequest("GET", HealthUrl, null, 1200, out body);
+                int code = HttpRequest("GET", HealthUrl, null, 2500, out body);
                 if (code != 200 || string.IsNullOrEmpty(body))
                 {
                     return;

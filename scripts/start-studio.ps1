@@ -26,10 +26,21 @@ if (-not $Dev -and -not (Test-Path (Join-Path $RepoRoot "dist\client\index.html"
     if ($LASTEXITCODE -ne 0) { throw "npm run build failed" }
 }
 
+$Candidates = @(
+    (Join-Path $RepoRoot "engine\.venv-cuda\Scripts\python.exe"),
+    (Join-Path $RepoRoot "engine\.venv-rocm\Scripts\python.exe"),
+    (Join-Path $RepoRoot "engine\.venv\Scripts\python.exe")
+)
+$SelectedPy = $Candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+
 $env:STUDIO_PORT = "$StudioPort"
-$env:TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL = "1"
-$env:MIOPEN_FIND_MODE = "FAST"
-$env:ACEMUSIC_PYTHON = Join-Path $RepoRoot "engine\.venv-rocm\Scripts\python.exe"
+if ($SelectedPy) {
+    $env:ACEMUSIC_PYTHON = $SelectedPy
+    if ($SelectedPy -match "rocm") {
+        $env:TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL = "1"
+        $env:MIOPEN_FIND_MODE = "FAST"
+    }
+}
 
 $TargetUrl = if ($Dev) { "http://127.0.0.1:5173" } else { "http://127.0.0.1:$StudioPort" }
 
@@ -54,7 +65,7 @@ try {
     try {
         $st = Invoke-RestMethod -Uri "http://127.0.0.1:$StudioPort/studio-api/daemon/status" -TimeoutSec 2
         if (-not $st.reachable) {
-            Write-Host "Starting acemusic.exe ROCm engine..." -ForegroundColor Cyan
+            Write-Host "Starting acemusic.exe GPU engine..." -ForegroundColor Cyan
             Invoke-RestMethod -Uri "http://127.0.0.1:$StudioPort/studio-api/daemon/start" -Method Post -ContentType "application/json" -Body "{}" -TimeoutSec 10 | Out-Null
         }
     } catch {

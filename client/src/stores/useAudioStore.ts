@@ -35,11 +35,13 @@ interface AudioStore {
   levelMatchAB: boolean;
   deckBMatchGain: number;
   bounceTargetLufs: number | null;
-  analyzerMode: "dual" | "pro" | "mastering" | "stems" | "rescue";
+  analyzerMode: "dual" | "pro" | "mastering" | "stems" | "rescue" | "analysis" | "replay";
   bypassMastering: boolean;
   mastering: MasteringParams;
   presets: MasteringPreset[];
   activePresetId: string;
+  midiSyncMode: "midi" | "audio" | "both";
+  midiSyncOffsetMs: number;
 
   initEngineHooks: () => void;
   togglePlay: () => Promise<void>;
@@ -51,7 +53,11 @@ interface AudioStore {
   setLevelMatchAB: (on: boolean) => void;
   setDeckBMatchGain: (gain: number) => void;
   setBounceTargetLufs: (lufs: number | null) => void;
-  setAnalyzerMode: (mode: "dual" | "pro" | "mastering" | "stems" | "rescue") => void;
+  setAnalyzerMode: (
+    mode: "dual" | "pro" | "mastering" | "stems" | "rescue" | "analysis" | "replay"
+  ) => void;
+  setMidiSyncMode: (mode: "midi" | "audio" | "both") => void;
+  setMidiSyncOffsetMs: (ms: number) => void;
   setBypass: (bypass: boolean) => void;
   updateMastering: (patch: Partial<MasteringParams>) => void;
   applyPreset: (presetId: string) => void;
@@ -81,6 +87,8 @@ export const useAudioStore = create<AudioStore>((set, get) => ({
   mastering: { ...DEFAULT_MASTERING },
   presets: [],
   activePresetId: "warm-analog",
+  midiSyncMode: "both",
+  midiSyncOffsetMs: 0,
 
   initEngineHooks: () => {
     if (hooksRegistered) return;
@@ -159,6 +167,11 @@ export const useAudioStore = create<AudioStore>((set, get) => ({
   setBounceTargetLufs: (bounceTargetLufs) => set({ bounceTargetLufs }),
 
   setAnalyzerMode: (analyzerMode) => set({ analyzerMode }),
+
+  setMidiSyncMode: (midiSyncMode) => set({ midiSyncMode }),
+
+  setMidiSyncOffsetMs: (ms) =>
+    set({ midiSyncOffsetMs: Math.max(-2000, Math.min(2000, Math.round(ms))) }),
 
   setBypass: (bypassMastering) => {
     set({ bypassMastering });

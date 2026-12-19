@@ -7,6 +7,7 @@ import {
   Keyboard,
   ListOrdered,
   Music2,
+  Plug,
   Power,
   RefreshCw,
   Sliders,
@@ -16,7 +17,7 @@ import {
 } from "lucide-react";
 import { aceClient } from "../api/aceClient.ts";
 import { useComposerStore, type QualityPreset } from "../stores/useComposerStore.ts";
-import { useDaemonStore } from "../stores/useDaemonStore.ts";
+import { formatShortGpuName, useDaemonStore } from "../stores/useDaemonStore.ts";
 import { useMidiStore } from "../stores/useMidiStore.ts";
 import { useSessionStore } from "../stores/useSessionStore.ts";
 
@@ -32,6 +33,7 @@ export const TopBar: React.FC<TopBarProps> = ({ activeTab, onSelectTab }) => {
   const engineError = useDaemonStore((s) => s.engineError);
   const info = useDaemonStore((s) => s.info);
   const logs = useDaemonStore((s) => s.logs);
+  const mcpActivity = useDaemonStore((s) => s.mcpActivity);
   const startEngine = useDaemonStore((s) => s.startEngine);
   const restartEngine = useDaemonStore((s) => s.restartEngine);
   const gpu = useDaemonStore((s) => s.gpu);
@@ -53,6 +55,7 @@ export const TopBar: React.FC<TopBarProps> = ({ activeTab, onSelectTab }) => {
 
   const [showLogs, setShowLogs] = useState(false);
   const [showQueue, setShowQueue] = useState(false);
+  const [showMcp, setShowMcp] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
   const [busyEngine, setBusyEngine] = useState(false);
   const [padToast, setPadToast] = useState<string | null>(null);
@@ -105,7 +108,7 @@ export const TopBar: React.FC<TopBarProps> = ({ activeTab, onSelectTab }) => {
             <div className="font-display text-xs font-bold tracking-wider text-white flex items-center gap-1.5 whitespace-nowrap">
               ACE FLASH STUDIO
               <span className="text-[9px] px-1.5 py-0.5 rounded bg-[#18202C] text-[#2EE6A6] border border-[#2EE6A6]/30 font-mono-num whitespace-nowrap">
-                RX 9070 XT
+                {formatShortGpuName(gpu?.gpuName)}
               </span>
             </div>
           </div>
@@ -140,7 +143,7 @@ export const TopBar: React.FC<TopBarProps> = ({ activeTab, onSelectTab }) => {
                 !bridgeOnline
                   ? "Studio Bridge (:4180) is stopped — relaunch ACE Flash Studio from your Desktop icon"
                   : readiness === "offline"
-                    ? "Start acemusic ROCm Engine"
+                    ? "Start acemusic GPU Engine"
                     : "Restart Engine"
               }
             >
@@ -303,6 +306,19 @@ export const TopBar: React.FC<TopBarProps> = ({ activeTab, onSelectTab }) => {
           )}
 
           <button
+            onClick={() => setShowMcp((v) => !v)}
+            className={`flex items-center gap-1 px-2 py-1 rounded border font-mono-num text-[10px] whitespace-nowrap ${
+              mcpActivity.length > 0
+                ? "bg-[#A78BFA]/20 border-[#A78BFA]/60 text-[#A78BFA]"
+                : "bg-[#141923] border-[#242C3A] text-[#9AA6BA] hover:text-white"
+            }`}
+            title="HTTP MCP Server & Agent Activity"
+          >
+            <Plug className="w-3 h-3" />
+            <span>MCP</span>
+          </button>
+
+          <button
             onClick={() => setShowHelp(true)}
             className="p-1.5 rounded bg-[#141923] border border-[#242C3A] text-[#7D889B] hover:text-white"
             title="Keyboard Shortcuts"
@@ -316,7 +332,7 @@ export const TopBar: React.FC<TopBarProps> = ({ activeTab, onSelectTab }) => {
       {showLogs && (
         <div className="fixed top-12 left-3 z-50 w-[680px] max-w-[95vw] h-72 hardware-panel rounded-lg flex flex-col overflow-hidden">
           <div className="px-3 py-1.5 border-b border-[#242C3A] flex items-center justify-between bg-[#141923]">
-            <span className="hardware-label text-[#2EE6A6]">acemusic.exe · ROCm Engine Console</span>
+            <span className="hardware-label text-[#2EE6A6]">acemusic.exe · GPU Engine Console</span>
             <button onClick={() => setShowLogs(false)} className="text-[#7D889B] hover:text-white">
               <X className="w-3.5 h-3.5" />
             </button>
@@ -408,6 +424,52 @@ export const TopBar: React.FC<TopBarProps> = ({ activeTab, onSelectTab }) => {
                 </div>
               ))
             )}
+          </div>
+        </div>
+      )}
+
+      {/* MCP Server Drawer */}
+      {showMcp && (
+        <div className="fixed top-12 right-3 z-50 w-[460px] max-w-[95vw] hardware-panel rounded-lg flex flex-col overflow-hidden">
+          <div className="px-3 py-1.5 border-b border-[#242C3A] flex items-center justify-between bg-[#141923]">
+            <span className="hardware-label text-[#A78BFA]">
+              LOCAL HTTP MCP SERVER · 16 TOOLS
+            </span>
+            <button onClick={() => setShowMcp(false)} className="text-[#7D889B] hover:text-white">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="p-3 space-y-2.5 text-xs bg-[#090B0F]">
+            <div className="recessed-screen rounded p-2 font-mono-num text-[10px] space-y-1">
+              <div className="text-[#7D889B]">STREAMABLE HTTP / JSON-RPC ENDPOINT</div>
+              <div className="text-[#2EE6A6] select-all">http://127.0.0.1:4180/mcp</div>
+              <div className="text-[#8A96AA] pt-1 select-all">
+                claude mcp add --transport http ace-flash-studio http://127.0.0.1:4180/mcp
+              </div>
+            </div>
+            <div>
+              <div className="hardware-label text-[8px] mb-1">RECENT AGENT ACTIVITY ({mcpActivity.length})</div>
+              <div className="max-h-44 overflow-y-auto space-y-1 font-mono-num text-[10px]">
+                {mcpActivity.length === 0 ? (
+                  <div className="text-[#647084]">No MCP calls recorded yet this session.</div>
+                ) : (
+                  mcpActivity
+                    .slice()
+                    .reverse()
+                    .map((a, i) => (
+                      <div
+                        key={i}
+                        className="px-2 py-1 rounded bg-[#121620] border border-[#1E2534] flex items-center justify-between gap-2"
+                      >
+                        <span className={a.ok ? "text-[#2EE6A6]" : "text-[#F45D48]"}>
+                          {a.tool || a.method}
+                        </span>
+                        <span className="text-[#9AA6BA] truncate">{a.summary}</span>
+                      </div>
+                    ))
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}

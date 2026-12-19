@@ -125,7 +125,13 @@ export function parseAbcScore(source: string, closed = true): ParsedScore | null
   const headers = parseAbcHeaders(source);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const sound = (tune as any).setUpAudio ? (tune as any).setUpAudio({}) : null;
-  const scale = 240 / (sound?.tempo || headers.bpm || 120);
+  const rawAudioTempo = Number(sound?.tempo);
+  const effectiveBpm =
+    Number.isFinite(rawAudioTempo) && rawAudioTempo > 0
+      ? rawAudioTempo
+      : headers.bpm || 120;
+  headers.bpm = effectiveBpm;
+  const scale = 240 / effectiveBpm;
 
   // Extract bar boundaries and char offsets per voice from tune.lines
   interface RawElemInfo {
@@ -463,4 +469,64 @@ export function stripAbcChords(source: string): string {
     return line.replace(/"[^"]*"/g, "").replace(/[ \t]{2,}/g, " ");
   });
   return [...header, ...body].join("\n");
+}
+
+/**
+ * Deletes a single note token span from ABC notation cleanly.
+ */
+export function deleteNoteInAbc(source: string, charStart: number, charEnd: number): string {
+  if (charStart < 0 || charEnd <= charStart || charEnd > source.length) return source;
+  const before = source.slice(0, charStart);
+  const after = source.slice(charEnd);
+  return `${before}${after}`.replace(/[ \t]{2,}/g, " ");
+}
+
+/**
+ * Changes the rhythmic duration suffix of an existing ABC note token.
+ */
+export function updateNoteDurationInAbc(
+  source: string,
+  charStart: number,
+  charEnd: number,
+  durationUnits: number
+): string {
+  if (charStart < 0 || charEnd <= charStart || charEnd > source.length) return source;
+  const token = source.slice(charStart, charEnd);
+  const m = token.match(NOTE_TOKEN_RE);
+  if (!m) return source;
+  const [, acc, letter, oct] = m;
+  const nextDur = formatAbcDuration(durationUnits);
+  return `${source.slice(0, charStart)}${acc}${letter}${oct}${nextDur}${source.slice(charEnd)}`;
+}
+
+/**
+ * Appends a quantized note token into the requested bar (or end of ABC body) for piano-roll drawing.
+ */
+export function insertNoteInAbc(
+  source: string,
+  midi: number,
+  durationUnits = 1,
+  barIndex?: number
+): string {
+  const token = `${midiToAbcPitch(midi)}${formatAbcDuration(durationUnits)}`;
+  const parsed = parseAbcScore(source, true);
+  if (parsed && barIndex && parsed.voices[0]?.bars.length) {
+    const bar = parsed.voices[0].bars.find((b) => b.index === barIndex);
+    if (bar && bar.charEnd > 0 && bar.charEnd <= source.length) {
+      // Insert just before the barline '|'
+      const slice = source.slice(0, bar.charEnd);
+      const barPos = slice.lastIndexOf("|");
+      if (barPos >= 0) {
+        return `${source.slice(0, barPos).trimEnd()} ${token} ${source.slice(barPos)}`;
+      }
+    }
+  }
+  const trimmed = source.trimEnd();
+  if (trimmed.endsWith("|]")) {
+    return `${trimmed.slice(0, -2).trimEnd()} ${token} |]`;
+  }
+  if (trimmed.endsWith("|")) {
+    return `${trimmed.slice(0, -1).trimEnd()} ${token} |`;
+  }
+  return `${trimmed} ${token} |]`;
 }

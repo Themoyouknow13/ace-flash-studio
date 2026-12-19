@@ -2,19 +2,33 @@ import type {
   AceInfo,
   AceSessionDetail,
   AceSessionSummary,
+  AceStepStatus,
   DaemonPrefs,
   ExamplePrompt,
   GpuSnapshot,
+  LyricBrief,
+  LyricPipelineResult,
+  MatcheringResult,
+  McpActivityEntry,
   Playlist,
+  PreRenderGateResult,
   QueueJob,
   QueueJobSpec,
+  ReferenceBreakdown,
+  ReleaseExportResult,
+  ReplayDataSummary,
+  ReplayRenderResult,
   SamplingConfig,
   SavedPrompt,
   SeedVcOptions,
   SessionEvent,
+  SongPremise,
+  SoundAnalysisReport,
   StemInfo,
   StemModel,
   StudioState,
+  TimedTranscriptionEvents,
+  VideoExportResult,
   VocalRescueOptions,
   VocalRescueState,
   VoiceRefInfo,
@@ -48,6 +62,7 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
 export interface CreateSessionInput {
   caption: string;
   lyrics?: string;
+  lyricBrief?: LyricBrief;
   duration?: number | null;
   max_duration?: number | null;
   seed?: number;
@@ -90,8 +105,11 @@ export interface BridgeHealth {
     stemsReady: boolean;
     vocalRescueReady?: boolean;
     seedVcReady?: boolean;
+    toolsReady?: boolean;
+    aceStepReady?: boolean;
     hasMsvc?: boolean;
   };
+  aceStep?: AceStepStatus;
   stems?: {
     ready: boolean;
     stemsDir: string;
@@ -365,6 +383,8 @@ export const aceClient = {
     melodyOnly?: boolean;
     startSec?: number | null;
     endSec?: number | null;
+    preset?: "default" | "paper";
+    includeTimed?: boolean;
   }) =>
     reqJson<{
       abc: string;
@@ -372,11 +392,17 @@ export const aceClient = {
       seconds: number;
       melodyOnly?: boolean;
       warnings?: string[];
+      timedEvents?: TimedTranscriptionEvents;
     }>("/studio-api/cover/transcribe", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }),
+
+  getTimedScore: (sessionId: string) =>
+    reqJson<{ cached: boolean; abc?: string; timedEvents?: TimedTranscriptionEvents | null }>(
+      `/studio-api/scores/${encodeURIComponent(sessionId)}/timed`
+    ),
 
   exportDawPack: (
     sessionId: string,
@@ -389,6 +415,10 @@ export const aceClient = {
       lyrics?: string;
       abc?: string;
       midiBase64?: string;
+      timedMidiBase64?: string;
+      midiSyncOffsetMs?: number;
+      generateStemMidi?: boolean;
+      generateTempoMap?: boolean;
       musicXml?: string;
       splitIfMissing?: boolean;
       stemModel?: StemModel;
@@ -523,4 +553,224 @@ export const aceClient = {
     }
     return await res.blob();
   },
+
+  // ---- 4-Stage Lyric Pipeline & Pre-Render Gate ----
+  getLyricPipelineStatus: () =>
+    reqJson<{
+      geminiConfigured: boolean;
+      model: string;
+      templates: {
+        clubDjTool: { breakdown: ReferenceBreakdown; premise: SongPremise };
+        trapSoulNarrative: { breakdown: ReferenceBreakdown; premise: SongPremise };
+      };
+    }>("/studio-api/lyrics/status"),
+
+  deconstructReference: (body: {
+    referenceTitle?: string;
+    referenceArtist?: string;
+    genre?: string;
+    subgenre?: string;
+    bpm?: number;
+    meter?: string;
+    notes?: string;
+    caption?: string;
+    breakdown?: ReferenceBreakdown;
+  }) =>
+    reqJson<{ breakdown: ReferenceBreakdown }>("/studio-api/lyrics/deconstruct", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  buildLyricBrief: (body: { breakdown: ReferenceBreakdown; songPremise: SongPremise }) =>
+    reqJson<{ brief: LyricBrief }>("/studio-api/lyrics/brief", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  validateLyrics: (body: {
+    caption?: string;
+    lyrics: string;
+    lyricBrief?: LyricBrief | null;
+    requireSemanticAudit?: boolean;
+  }) =>
+    reqJson<{ gate: PreRenderGateResult }>("/studio-api/lyrics/validate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  generateValidatedLyrics: (body: {
+    brief?: LyricBrief;
+    breakdown?: ReferenceBreakdown;
+    songPremise?: SongPremise;
+    maxAttempts?: number;
+  }) =>
+    reqJson<LyricPipelineResult>("/studio-api/lyrics/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+
+  // ---- Sound Analysis & Multi-Track Comparison ----
+  getSoundAnalysis: (sessionId: string) =>
+    reqJson<{ cached: boolean; report: SoundAnalysisReport | null }>(
+      `/studio-api/analysis/${encodeURIComponent(sessionId)}`
+    ),
+  analyzeSound: (sessionId: string, force = false, title?: string) =>
+    reqJson<{ cached: boolean; report: SoundAnalysisReport }>(
+      `/studio-api/analysis/${encodeURIComponent(sessionId)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ force, title }),
+      }
+    ),
+  compareSound: (sessionIds: string[]) =>
+    reqJson<{ reports: SoundAnalysisReport[] }>("/studio-api/analysis/compare", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sessionIds }),
+    }),
+
+  // ---- Exact Plan & Music-Code Replay ----
+  getReplayData: (sessionId: string, includeCsv = false) =>
+    reqJson<ReplayDataSummary>(
+      `/studio-api/sessions/${encodeURIComponent(sessionId)}/replay-data${includeCsv ? "?csv=1" : ""}`
+    ),
+  runExactReplay: (
+    sessionId: string,
+    body: {
+      sampler?: string;
+      steps?: number;
+      seed?: number;
+      redo?: number;
+      musicTokensCsv?: string;
+      title?: string;
+    }
+  ) =>
+    reqJson<ReplayRenderResult>(
+      `/studio-api/sessions/${encodeURIComponent(sessionId)}/replay`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }
+    ),
+
+  // ---- Tagged Release Export ----
+  exportReleaseAudio: (
+    sessionId: string,
+    body: {
+      format?: "flac24" | "flac16" | "wav32" | "wav24" | "wav16" | "mp3";
+      sampleRate?: number;
+      targetLufs?: number | null;
+      mp3Kbps?: number;
+      title?: string;
+      artist?: string;
+      album?: string;
+      lyrics?: string;
+      caption?: string;
+    }
+  ) =>
+    reqJson<ReleaseExportResult>(
+      `/studio-api/export/release/${encodeURIComponent(sessionId)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }
+    ),
+
+  // ---- Matchering Reference Mastering ----
+  listMatcheringRefs: () =>
+    reqJson<{ refs: Array<{ fileName: string; sizeBytes: number }> }>("/studio-api/matchering/refs"),
+  uploadMatcheringRef: async (file: File) => {
+    const res = await fetch("/studio-api/matchering/refs", {
+      method: "POST",
+      headers: { "X-Filename": encodeURIComponent(file.name) },
+      body: file,
+    });
+    if (!res.ok) throw new Error(await res.text());
+    return (await res.json()) as { fileName: string; path: string; sizeBytes: number };
+  },
+  runMatchering: (
+    sessionId: string,
+    body: {
+      referenceSessionId?: string;
+      referenceFileName?: string;
+      referencePath?: string;
+      importToLibrary?: boolean;
+    }
+  ) =>
+    reqJson<MatcheringResult>(
+      `/studio-api/matchering/${encodeURIComponent(sessionId)}/run`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }
+    ),
+
+  // ---- Word-Level Karaoke + MP4 Visualizer Export ----
+  exportKaraokeVideo: (
+    sessionId: string,
+    body: {
+      aspect?: "16:9" | "9:16" | "1:1";
+      visualizer?: "waveform" | "spectrum" | "ring" | "sleeve";
+      burnKaraoke?: boolean;
+      title?: string;
+      subtitle?: string;
+      lyrics?: string;
+    }
+  ) =>
+    reqJson<VideoExportResult>(
+      `/studio-api/video/${encodeURIComponent(sessionId)}/export`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }
+    ),
+
+  // ---- ACE-Step 1.5 Engine ----
+  getAceStepStatus: () => reqJson<AceStepStatus>("/studio-api/acestep/status"),
+  installAceStep: () =>
+    reqJson<{ accepted: boolean }>("/studio-api/acestep/install", { method: "POST" }),
+  startAceStep: () => reqJson<AceStepStatus>("/studio-api/acestep/start", { method: "POST" }),
+  stopAceStep: () => reqJson<AceStepStatus>("/studio-api/acestep/stop", { method: "POST" }),
+  runAceStepTask: (body: {
+    taskType: "text2music" | "repaint" | "cover" | "extract";
+    prompt: string;
+    lyrics?: string;
+    srcSessionId?: string;
+    referenceSessionId?: string;
+    repaintingStart?: number;
+    repaintingEnd?: number;
+    repaintMode?: "conservative" | "balanced" | "aggressive";
+    repaintStrength?: number;
+    audioCoverStrength?: number;
+    trackName?: string;
+    bpm?: number | null;
+    keyScale?: string;
+    vocalLanguage?: string;
+    duration?: number | null;
+    inferenceSteps?: number;
+    guidanceScale?: number;
+    seed?: number;
+    title?: string;
+  }) =>
+    reqJson<{ ok: boolean; taskId: string; taskType: string; importedSessionId: string; title: string }>(
+      "/studio-api/acestep/task",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }
+    ),
+
+  // ---- MCP Server Info & Activity ----
+  getMcpInfo: () =>
+    reqJson<{ endpoint: string; activity: McpActivityEntry[] }>("/studio-api/mcp/info"),
 };

@@ -1,6 +1,11 @@
 import { create } from "zustand";
 import { CLEAN_VOCAL_SAMPLING } from "../music/vocalPromptGuard.ts";
-import type { PromptMeta, SamplingConfig } from "./types.ts";
+import type {
+  LyricBrief,
+  PreRenderGateResult,
+  PromptMeta,
+  SamplingConfig,
+} from "./types.ts";
 
 export interface LyricSection {
   id: string;
@@ -83,6 +88,8 @@ interface ComposerStore {
   sampling: SamplingConfig;
   referenceScore: string;
   referenceTitle: string;
+  lyricBrief: LyricBrief | null;
+  lastLyricValidation: PreRenderGateResult | null;
 
   setCaption: (caption: string) => void;
   appendCaptionTag: (tag: string) => void;
@@ -95,6 +102,9 @@ interface ComposerStore {
   randomizeSeed: () => void;
   setReferenceScore: (abc: string, title?: string) => void;
   clearReferenceScore: () => void;
+  setLyricBrief: (brief: LyricBrief | null) => void;
+  setLastLyricValidation: (res: PreRenderGateResult | null) => void;
+  clearLyricBrief: () => void;
   updateSampling: (stage: keyof SamplingConfig, key: string, value: number) => void;
   loadExample: (caption: string, lyrics: string) => void;
   loadPresetWithMeta: (caption: string, lyrics: string, meta?: PromptMeta) => void;
@@ -105,16 +115,16 @@ const INITIAL_CAPTION =
 const INITIAL_LYRICS = `[Intro - Warm Rhodes Chords, Vinyl Crackle]
 
 [Verse 1 - Soft Intimate Female Vocal, Pocket Bass]
-Midnight glow across the hardwood floor
-Coffee cooling by the open door
-Every circuit hums a steady tone
-Building worlds right here from home
+Morning steam across the kitchen floor
+Slippers resting by the bedroom door
+Every kettle hums a quiet tune
+Sharing toast before the afternoon
 
 [Chorus - Stacked Harmonies, Brushed Drums]
-Spin the dial and let the signal flow
-Golden notes inside the studio
-We don't wait for tomorrow's light
-We are writing frequencies tonight`;
+Turn the dial and let the record play
+Sunlight settling on another day
+We don't rush when the weather's warm
+Wrapped in linen inside our own room`;
 
 export const useComposerStore = create<ComposerStore>((set, get) => ({
   caption: INITIAL_CAPTION,
@@ -139,6 +149,8 @@ export const useComposerStore = create<ComposerStore>((set, get) => ({
   sampling: structuredClone(DEFAULT_SAMPLING),
   referenceScore: "",
   referenceTitle: "",
+  lyricBrief: null,
+  lastLyricValidation: null,
 
   setCaption: (caption) => set({ caption }),
 
@@ -149,10 +161,15 @@ export const useComposerStore = create<ComposerStore>((set, get) => ({
     set({ caption: cur ? `${cur}, ${tag}` : tag });
   },
 
-  setLyrics: (lyrics) => set({ lyrics, sections: parseLyricsToSections(lyrics) }),
+  setLyrics: (lyrics) =>
+    set({ lyrics, sections: parseLyricsToSections(lyrics), lastLyricValidation: null }),
 
   setSections: (sections) =>
-    set({ sections, lyrics: serializeSectionsToLyrics(sections) }),
+    set({
+      sections,
+      lyrics: serializeSectionsToLyrics(sections),
+      lastLyricValidation: null,
+    }),
 
   setLyricsMode: (lyricsMode) => set({ lyricsMode }),
 
@@ -164,7 +181,11 @@ export const useComposerStore = create<ComposerStore>((set, get) => ({
       body: "",
     };
     const updated = [...get().sections, next];
-    set({ sections: updated, lyrics: serializeSectionsToLyrics(updated) });
+    set({
+      sections: updated,
+      lyrics: serializeSectionsToLyrics(updated),
+      lastLyricValidation: null,
+    });
   },
 
   setField: (key, value) => {
@@ -206,6 +227,12 @@ export const useComposerStore = create<ComposerStore>((set, get) => ({
 
   clearReferenceScore: () => set({ referenceScore: "", referenceTitle: "" }),
 
+  setLyricBrief: (lyricBrief) => set({ lyricBrief, lastLyricValidation: null }),
+
+  setLastLyricValidation: (lastLyricValidation) => set({ lastLyricValidation }),
+
+  clearLyricBrief: () => set({ lyricBrief: null, lastLyricValidation: null }),
+
   updateSampling: (stage, key, value) =>
     set((s) => ({
       sampling: {
@@ -221,6 +248,8 @@ export const useComposerStore = create<ComposerStore>((set, get) => ({
       sections: parseLyricsToSections(lyrics),
       referenceScore: "",
       referenceTitle: "",
+      lyricBrief: null,
+      lastLyricValidation: null,
     }),
 
   loadPresetWithMeta: (caption, lyrics, meta) => {
@@ -231,6 +260,8 @@ export const useComposerStore = create<ComposerStore>((set, get) => ({
       sections: parseLyricsToSections(lyrics),
       referenceScore: "",
       referenceTitle: "",
+      lyricBrief: null,
+      lastLyricValidation: null,
       bpm: meta?.bpm ?? "",
       keyscale: meta?.keyscale ?? "",
       timesignature: (meta?.timesignature as "" | "2" | "3" | "4" | "6") ?? "",

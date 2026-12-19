@@ -13,9 +13,13 @@ param(
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
-$PyExe = Join-Path $RepoRoot "engine\.venv-rocm\Scripts\python.exe"
-if (-not (Test-Path $PyExe)) {
-    throw "ROCm Python environment not found at $PyExe. Run scripts\setup-engine.ps1 first."
+$PyExe = @(
+    (Join-Path $RepoRoot "engine\.venv-cuda\Scripts\python.exe"),
+    (Join-Path $RepoRoot "engine\.venv-rocm\Scripts\python.exe"),
+    (Join-Path $RepoRoot "engine\.venv\Scripts\python.exe")
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $PyExe) {
+    throw "Engine Python environment not found in engine\.venv-cuda or engine\.venv-rocm. Run scripts\setup-engine.ps1 first."
 }
 
 New-Item -ItemType Directory -Force -Path $ModelsDir | Out-Null
